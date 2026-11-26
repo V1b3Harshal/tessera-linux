@@ -99,11 +99,59 @@ data class Shortcut(
             packages = listOf("curl", "ca-certificates", "git"),
             description = "Anthropic's coding agent, in a terminal. Knows how Tessera works, and reads what just failed.",
         )
+
+        /**
+         * OpenCode in a terminal. Its first run installs the current (v2) build into
+         * ~/.opencode/bin with the official installer, later runs start it straight away.
+         */
+        val OPENCODE = Shortcut(
+            id = "opencode",
+            name = "OpenCode",
+            command = """
+                export PATH="${'$'}HOME/.opencode/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+                if ! command -v opencode >/dev/null 2>&1; then
+                  echo "Installing OpenCode (first run only)..."
+                  curl -fsSL https://opencode.ai/v2/install | bash || { echo "Install failed; see above."; exec bash -l; }
+                  export PATH="${'$'}HOME/.opencode/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+                fi
+                cd ~ && exec opencode
+            """.trimIndent(),
+            icon = "code",
+            packages = listOf("curl", "ca-certificates", "git"),
+            description = "OpenCode's coding agent, in a terminal. Installs itself the first time you open it.",
+        )
+
+        /**
+         * Hermes Agent, Nous Research's terminal agent. The official installer clones it into
+         * ~/.hermes and puts the `hermes` wrapper in ~/.local/bin; later runs start it directly.
+         */
+        val HERMES = Shortcut(
+            id = "hermes",
+            name = "Hermes Agent",
+            command = """
+                export PATH="${'$'}HOME/.local/bin:${'$'}PATH"
+                if ! command -v hermes >/dev/null 2>&1; then
+                  echo "Installing Hermes Agent (first run only)..."
+                  curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash || { echo "Install failed; see above."; exec bash -l; }
+                  export PATH="${'$'}HOME/.local/bin:${'$'}PATH"
+                fi
+                cd ~ && exec hermes
+            """.trimIndent(),
+            icon = "spark",
+            packages = listOf("curl", "ca-certificates", "git", "python3"),
+            description = "Nous Research's agent, in a terminal. Installs itself the first time you open it.",
+        )
+
+        /** The shortcuts a new install starts with. */
+        val DEFAULTS = listOf(CLAUDE_CODE, OPENCODE, HERMES)
     }
 }
 
-/** The user's shortcuts, in [file]; starts with Claude Code. */
+/** The user's shortcuts, in [file]; starts with the built-in agents. */
 class ShortcutStore(private val file: File) {
+    /** Marks that the built-ins have been offered, so a deleted one stays deleted. */
+    private val defaultsMarker = File(file.parentFile, "shortcuts-defaults")
+
     private val _shortcuts = MutableStateFlow(load())
     val shortcuts: StateFlow<List<Shortcut>> = _shortcuts
 
@@ -119,12 +167,23 @@ class ShortcutStore(private val file: File) {
         runCatching {
             file.parentFile?.mkdirs()
             file.writeText(json.encodeToString(SERIALIZER, _shortcuts.value))
+            defaultsMarker.createNewFile()
         }
     }
 
-    private fun load(): List<Shortcut> =
-        if (!file.exists()) listOf(Shortcut.CLAUDE_CODE)
-        else runCatching { json.decodeFromString(SERIALIZER, file.readText()) }.getOrDefault(emptyList()).map(::refreshed)
+    private fun load(): List<Shortcut> {
+        if (!file.exists()) return Shortcut.DEFAULTS
+        val stored = runCatching { json.decodeFromString(SERIALIZER, file.readText()) }.getOrDefault(emptyList())
+        // Built-ins added in a later version join a store that predates them, once.
+        val migrated = if (defaultsMarker.exists()) {
+            stored
+        } else {
+            runCatching { defaultsMarker.createNewFile() }
+            val ids = stored.map { it.id }.toSet()
+            stored + Shortcut.DEFAULTS.filter { it.id !in ids }
+        }
+        return migrated.map(::refreshed)
+    }
 
     /**
      * Tessera's own Claude Code shortcut gains abilities between versions (latest: the notes that

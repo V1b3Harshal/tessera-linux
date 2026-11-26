@@ -30,12 +30,13 @@ class ShortcutsTest {
         assertEquals("command", Shortcut.newId("!!!", emptyList()))
     }
 
-    @Test fun `store starts with Claude Code and persists edits`() {
+    @Test fun `store starts with the built-in agents and persists edits`() {
         val file = File(tmp.root, "shortcuts.json")
         val store = ShortcutStore(file)
-        assertEquals(listOf("claude-code"), store.shortcuts.value.map { it.id })
+        assertEquals(listOf("claude-code", "opencode", "hermes"), store.shortcuts.value.map { it.id })
+        assertTrue(store.shortcuts.value.all { it.toManifest().validate().isEmpty() })
         store.save(Shortcut("up", "Update", "sudo apt update"))
         store.delete("claude-code")
-        assertEquals(listOf("up"), ShortcutStore(file).shortcuts.value.map { it.id })
+        assertEquals(listOf("opencode", "hermes", "up"), ShortcutStore(file).shortcuts.value.map { it.id })
     }
 }
