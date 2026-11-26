@@ -12,7 +12,7 @@
   "packages": [
     "xfwm4",
     "xfconf",
-    "xterm",
+    "kitty",
     "xdg-utils",
     "xdg-user-dirs",
     "thunar"

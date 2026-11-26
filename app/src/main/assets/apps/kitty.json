@@ -1,0 +1,25 @@
+{
+  "id": "kitty",
+  "name": "Kitty",
+  "description": "GPU-accelerated terminal with tabs and splits, in its own window.",
+  "category": "System",
+  "icon": "terminal",
+  "gui": true,
+  "exec": [
+    "/usr/bin/kitty"
+  ],
+  "packages": [
+    "kitty"
+  ],
+  "permissions": {
+    "network": true,
+    "display": true,
+    "audio": true,
+    "filesystem": [
+      {
+        "path": "/storage/emulated/0/Download",
+        "mountAt": "/home/user/Downloads"
+      }
+    ]
+  }
+}
