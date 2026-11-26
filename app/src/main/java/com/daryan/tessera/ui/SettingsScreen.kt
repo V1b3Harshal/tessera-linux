@@ -64,6 +64,7 @@ import com.daryan.tessera.container.ColorMode
 import com.daryan.tessera.container.ConfigCatalog
 import com.daryan.tessera.container.LinuxTheme
 import com.daryan.tessera.container.ConfigFile
+import com.daryan.tessera.container.GpuDriverKind
 import com.daryan.tessera.container.HostStatus
 import com.daryan.tessera.container.InstallState
 import com.daryan.tessera.store.CatalogState
@@ -92,6 +93,11 @@ fun SettingsScreen(
     /** Null when this phone or build can't use hardware graphics. */
     gpuEnabled: Boolean?,
     onGpuEnabled: (Boolean) -> Unit,
+    /** The hardware driver chosen: Auto, Adreno (Turnip) or Mali (PanVK). */
+    gpuDriver: GpuDriverKind,
+    /** Whether the phone exposes a GPU node, so the driver choice is worth showing. */
+    showGpuDriver: Boolean,
+    onGpuDriver: (GpuDriverKind) -> Unit,
     appearance: Appearance,
     onAppearance: (Appearance) -> Unit,
     /** Imported Linux themes, and importing or removing one. */
@@ -169,6 +175,25 @@ fun SettingsScreen(
                     },
                     action = gpuEnabled?.let { on -> { androidx.compose.material3.Switch(checked = on, onCheckedChange = onGpuEnabled) } },
                 )
+                if (showGpuDriver) {
+                    Row(
+                        LauncherIcons.Monitor, "GPU driver",
+                        when (gpuDriver) {
+                            GpuDriverKind.AUTO -> "Auto follows the phone: Mali uses PanVK, Adreno uses Turnip"
+                            GpuDriverKind.ADRENO -> "Adreno (Turnip). Apps started from now on use it"
+                            GpuDriverKind.MALI -> "Mali (PanVK). Apps started from now on use it"
+                        },
+                    )
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        GpuDriverKind.entries.forEachIndexed { i, kind ->
+                            SegmentedButton(
+                                selected = gpuDriver == kind,
+                                onClick = { onGpuDriver(kind) },
+                                shape = SegmentedButtonDefaults.itemShape(i, GpuDriverKind.entries.size),
+                            ) { Text(kind.label, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+                        }
+                    }
+                }
                 Row(Icons.Rounded.Settings, "Size and resolution", "How big Linux windows draw, and more display options", onClick = onDisplaySettings)
             }
 

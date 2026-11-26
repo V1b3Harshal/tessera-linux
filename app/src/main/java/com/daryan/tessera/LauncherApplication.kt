@@ -14,6 +14,7 @@ import com.daryan.tessera.container.DroidspacesBackend
 import com.daryan.tessera.container.DroidspacesContainer
 import com.daryan.tessera.container.HostDns
 import com.daryan.tessera.container.FakeProc
+import com.daryan.tessera.container.GpuDriver
 import com.daryan.tessera.container.HostProbe
 import com.daryan.tessera.container.OciRegistry
 import com.daryan.tessera.container.ProcessTree
@@ -49,6 +50,8 @@ class LauncherApplication : LorieApp() {
         runCatching { android.system.Os.setenv(com.daryan.tessera.container.HELPER_ENV, "1", true) }
         applyX11Defaults()
         super.onCreate()
+        // Before any screen asks what the GPU is, and before apps start with its environment.
+        GpuDriver.load(this)
         container = LauncherContainer(this)
         registerActivityLifecycleCallbacks(SessionWindows())
     }

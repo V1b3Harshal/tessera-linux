@@ -10,27 +10,68 @@ import android.opengl.GLES20
 import java.io.File
 
 /**
- * Hardware graphics for GUI apps on Adreno phones: our own Mesa build (scripts/gpu/build-mesa.sh)
- * with Turnip, Mesa's Vulkan driver, talking to Android's GPU device (/dev/kgsl-3d0), and Zink
- * giving OpenGL on top of it. It lives apart from the distro's Mesa, in [GUEST_DIR], and apps
- * are pointed at it through their environment ([ENV]), so turning it off is just not doing that.
+ * Hardware graphics for GUI apps: our own Mesa builds (scripts/gpu/build-mesa.sh) with Turnip
+ * on Adreno phones (/dev/kgsl-3d0) or PanVK on ARM Mali phones (/dev/mali0), both Vulkan
+ * drivers, and Zink giving OpenGL on top of them. It lives apart from the distro's Mesa, in
+ * [GUEST_DIR], and apps are pointed at it through their environment ([BASE_ENV]), so turning it off
+ * is just not doing that.
  */
 object GpuDriver {
     const val GUEST_DIR = "/opt/tessera-gpu"
     /** Adreno's GPU device; world-readable and writable, so apps need no group for it. */
     const val KGSL = "/dev/kgsl-3d0"
+    /** Mali's kbase device, likewise world-readable and writable on stock BSPs. */
     const val MALI = "/dev/mali0"
     private const val TAG = "GpuDriver"
+    private const val PREFS = "launcher"
+    private const val KEY_DRIVER = "gpu_driver"
 
-    fun isMali(): Boolean = File(MALI).exists() || File(MALI).canRead()
-    fun isAdreno(): Boolean = File(KGSL).exists() || File(KGSL).canRead()
+    /** The user's choice; [GpuDriverKind.AUTO] follows the phone. */
+    @Volatile
+    var selection: GpuDriverKind = GpuDriverKind.AUTO
+        private set
 
-    fun deviceNode(): String = when {
-        isMali() -> MALI
-        isAdreno() -> KGSL
-        else -> KGSL
+    /** Whether the app can open a GPU's device node; both nodes are world-writable on stock BSPs. */
+    private fun readable(node: String) = File(node).canRead()
+
+    /** The driver in use, or null when the chosen one's device node isn't there or can't be opened. */
+    fun active(): GpuDriverKind? = when (selection) {
+        GpuDriverKind.AUTO -> when {
+            readable(MALI) -> GpuDriverKind.MALI
+            readable(KGSL) -> GpuDriverKind.ADRENO
+            else -> null
+        }
+        else -> selection.takeIf { readable(nodeFor(it)) }
     }
 
+    /** Whether the phone exposes either GPU, so the driver picker is worth showing. */
+    fun anyNode(): Boolean = readable(MALI) || readable(KGSL)
+
+    fun nodeFor(kind: GpuDriverKind): String = if (kind == GpuDriverKind.MALI) MALI else KGSL
+
+    fun deviceNode(): String = nodeFor(active() ?: if (selection == GpuDriverKind.MALI) GpuDriverKind.MALI else GpuDriverKind.ADRENO)
+
+    /** Reads the saved choice; called once at startup, before anything uses the driver. */
+    fun load(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_DRIVER, GpuDriverKind.AUTO.name) ?: GpuDriverKind.AUTO.name
+        selection = runCatching { GpuDriverKind.valueOf(saved) }.getOrDefault(GpuDriverKind.AUTO)
+    }
+
+    /** Saves the choice for the next start; takes effect for apps started from now on. */
+    fun select(context: Context, kind: GpuDriverKind) {
+        selection = kind
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_DRIVER, kind.name).apply()
+    }
+
+    /**
+     * What makes apps use it. Frames reach the X server as plain images: Termux:X11's DRI3
+     * hangs Mesa (see LIBGL_DRI3_DISABLE), so GLX goes through Zink's Kopper "DRI2" path and
+     * Vulkan presents in software ("sw"), without SysV shared memory, which Android doesn't
+     * have ("noshm": with it, presenting dies of SIGBUS). Checked on an Adreno 740: glxgears
+     * at ~240 fps, Firefox and HandBrake (GTK 4, EGL) drawing. Turnip's own options come from
+     * the app's [GpuFix]es; see [env].
+     */
     private val BASE_ENV = mapOf(
         "LD_LIBRARY_PATH" to "$GUEST_DIR/lib",
         "__GLX_VENDOR_LIBRARY_NAME" to "mesa",
@@ -44,14 +85,15 @@ object GpuDriver {
 
     /** What makes an app use the driver, with [fixes] for its drawing bugs. */
     fun env(fixes: Set<GpuFix>): Map<String, String> {
-        val isMaliGpu = isMali()
-        val icd = if (isMaliGpu) {
+        val mali = active() == GpuDriverKind.MALI
+        val icd = if (mali) {
             "$GUEST_DIR/share/vulkan/icd.d/panfrost_icd.aarch64.json"
         } else {
             "$GUEST_DIR/share/vulkan/icd.d/freedreno_icd.aarch64.json"
         }
-        val extra = if (isMaliGpu) {
+        val extra = if (mali) {
             mapOf(
+                // PanVK still calls Bifrost/Valhall support experimental; without this it refuses to start.
                 "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER" to "1",
                 "PAN_MESA_DEBUG" to "sync",
             )
@@ -63,13 +105,18 @@ object GpuDriver {
 
     private val turnipBundle = OptBundle(GUEST_DIR, "gpu/mesa-turnip.tgz", "gpu/VERSION", TAG)
     private val panvkBundle = OptBundle(GUEST_DIR, "gpu/mesa-panvk.tgz", "gpu/VERSION-panvk", TAG)
-    private val bundle get() = if (isMali()) panvkBundle else turnipBundle
+    private fun bundle(kind: GpuDriverKind) = if (kind == GpuDriverKind.MALI) panvkBundle else turnipBundle
 
     /**
-     * Whether this build carries the driver and the phone has an Adreno or Mali GPU the app can open.
+     * Whether this build carries the chosen driver and the phone has the GPU it needs, which the
+     * app can open, of a model it knows. An Adreno it doesn't (an Adreno 710, #20) gets no Vulkan
+     * device, so Zink has nothing to draw with and every GL app shows a black window; software
+     * drawing works.
      */
-    fun available(context: Context): Boolean =
-        (isAdreno() || isMali()) && bundle.available(context) && supports(renderer(context))
+    fun available(context: Context): Boolean {
+        val kind = active() ?: return false
+        return bundle(kind).available(context) && (kind == GpuDriverKind.MALI || supports(renderer(context)))
+    }
 
     /**
      * The Adreno models with 700 and 800 numbers that the bundled Mesa's Turnip has (Mesa 26.2:
@@ -79,21 +126,24 @@ object GpuDriver {
      */
     private val TURNIP_7XX_8XX = setOf(702, 704, 725, 730, 735, 740, 750, 810, 829, 830, 840)
 
-    /** Whether the driver drives the GPU Android names [renderer]; true when unknown or Mali. */
+    /** Whether Turnip drives the GPU Android names [renderer] ("Adreno (TM) 740"); true when unknown. */
     internal fun supports(renderer: String?): Boolean {
-        if (isMali()) return true
         val model = renderer?.let { Regex("""Adreno\D{0,8}?(\d{3})(?!\d)""").find(it) }?.groupValues?.get(1)?.toInt() ?: return true
         return model !in 700..899 || model in TURNIP_7XX_8XX
     }
 
     /** What the diagnostics say about the GPU. */
     fun describe(context: Context): String {
-        if (isMali()) {
-            val name = renderer(context) ?: "Mali GPU"
-            return "$name (PanVK kbase)"
+        val kind = active()
+        if (kind == null) {
+            return if (selection == GpuDriverKind.AUTO) {
+                "no GPU this app can open (no readable $KGSL or $MALI)"
+            } else {
+                "${selection.label} selected, but ${nodeFor(selection)} can't be opened"
+            }
         }
-        if (!isAdreno()) return "not a supported GPU (no kgsl-3d0 or mali0)"
-        val name = renderer(context) ?: return "Adreno, model unknown"
+        val name = renderer(context) ?: if (kind == GpuDriverKind.MALI) "Mali GPU" else "Adreno, model unknown"
+        if (kind == GpuDriverKind.MALI) return "$name (PanVK kbase)"
         return if (supports(name)) name else "$name, which this build's GPU driver doesn't support yet"
     }
 
@@ -149,16 +199,31 @@ object GpuDriver {
     }
 
     /** Whether this build's driver is unpacked in [rootfs], ready to use. */
-    fun installed(context: Context, rootfs: File): Boolean = available(context) && bundle.installed(context, rootfs)
+    fun installed(context: Context, rootfs: File): Boolean {
+        val kind = active() ?: return false
+        return available(context) && bundle(kind).installed(context, rootfs)
+    }
 
     /** Unpacks the driver into [rootfs]; see [OptBundle.install]. */
-    fun install(context: Context, rootfs: File): Boolean = bundle.install(context, rootfs)
+    fun install(context: Context, rootfs: File): Boolean =
+        active()?.let { bundle(it).install(context, rootfs) } ?: false
 
     /** Whether this build's driver is in the chroot system; known once [installAsRoot] ran. */
-    fun installedAsRoot(context: Context): Boolean = available(context) && bundle.installedAsRoot(context)
+    fun installedAsRoot(context: Context): Boolean {
+        val kind = active() ?: return false
+        return available(context) && bundle(kind).installedAsRoot(context)
+    }
 
     /** Unpacks the driver into the chroot system; see [OptBundle.installAsRoot]. */
-    fun installAsRoot(context: Context, rootfs: File, su: String): Boolean = bundle.installAsRoot(context, rootfs, su)
+    fun installAsRoot(context: Context, rootfs: File, su: String): Boolean =
+        active()?.let { bundle(it).installAsRoot(context, rootfs, su) } ?: false
+}
+
+/** Which hardware driver apps use; Auto follows the phone's GPU. */
+enum class GpuDriverKind(val label: String) {
+    AUTO("Auto"),
+    ADRENO("Adreno"),
+    MALI("Mali"),
 }
 
 /**

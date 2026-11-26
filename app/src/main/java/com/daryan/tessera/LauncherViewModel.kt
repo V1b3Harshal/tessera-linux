@@ -59,6 +59,7 @@ import com.daryan.tessera.container.PermissionManifest
 import com.daryan.tessera.container.ProcessTree
 import com.daryan.tessera.container.PhantomLimit
 import com.daryan.tessera.container.GpuDriver
+import com.daryan.tessera.container.GpuDriverKind
 import com.daryan.tessera.container.GpuFix
 import com.daryan.tessera.container.PhoneAdb
 import com.daryan.tessera.container.ProotBackend
@@ -503,6 +504,20 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Whether this phone and build can use hardware graphics at all. */
     fun gpuAvailable() = GpuDriver.available(getApplication())
+
+    /** Whether the phone exposes a GPU node, so Settings can offer the driver picker. */
+    fun gpuNodePresent() = GpuDriver.anyNode()
+
+    private val _gpuDriver = MutableStateFlow(GpuDriver.selection)
+    /** The driver picked in Settings: Auto, Adreno (Turnip) or Mali (PanVK). */
+    val gpuDriver: StateFlow<GpuDriverKind> = _gpuDriver
+
+    fun setGpuDriver(kind: GpuDriverKind) {
+        GpuDriver.select(getApplication(), kind)
+        _gpuDriver.value = kind
+        // The driver bundle may not be in the containers yet; the next start installs and uses it.
+        _gpuApps.value++
+    }
 
     private val _gpuEnabled = MutableStateFlow(sessions.gpuEnabled())
     val gpuEnabled: StateFlow<Boolean> = _gpuEnabled

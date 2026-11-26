@@ -12,6 +12,9 @@
 set -euo pipefail
 
 PANVK_VERSION=${PANVK_VERSION:-26.3.1}
+# SHA-256 of libvulkan_panfrost-glibc-aarch64.so from that release; the download is checked
+# against it so a hijacked or swapped asset can't end up inside every APK.
+PANVK_SHA256=${PANVK_SHA256:-063bcf0cacd6605458f01530e7fc4f4de43cda7d7a995d9518e1a6e38f5d0db6}
 PREFIX=/opt/tessera-gpu
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT="$HERE/../../build/gpu/assets/gpu"
@@ -45,7 +48,8 @@ rm -f "$STAGE$PREFIX/share/drirc.d/00-turnip-defaults.conf"
 # Fetch verified PanVK glibc binary for Android mali_kbase
 PANVK_URL="https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/panvk-kbase-v${PANVK_VERSION}/libvulkan_panfrost-glibc-aarch64.so"
 echo "Fetching PanVK driver ($PANVK_URL)..."
-curl -fsSL "$PANVK_URL" -o "$STAGE$PREFIX/lib/libvulkan_panfrost.so"
+curl -fsSL --retry 3 "$PANVK_URL" -o "$STAGE$PREFIX/lib/libvulkan_panfrost.so"
+echo "$PANVK_SHA256  $STAGE$PREFIX/lib/libvulkan_panfrost.so" | sha256sum -c -
 
 # Patch DT_RUNPATH to ensure dependencies inside /opt/tessera-gpu/lib are always resolved
 patchelf --set-rpath '$ORIGIN:/opt/tessera-gpu/lib' "$STAGE$PREFIX/lib/libvulkan_panfrost.so"

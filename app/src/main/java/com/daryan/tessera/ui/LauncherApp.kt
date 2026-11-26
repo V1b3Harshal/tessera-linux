@@ -128,11 +128,12 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val pinned by vm.tabStore.pinned.collectAsStateWithLifecycle()
     val permissionOverrides by vm.permissionOverrides.collectAsStateWithLifecycle()
     val gpuEnabled by vm.gpuEnabled.collectAsStateWithLifecycle()
+    val gpuDriver by vm.gpuDriver.collectAsStateWithLifecycle()
     val appearance by vm.appearance.collectAsStateWithLifecycle()
     val diagnosticsEnabled by vm.diagnosticsEnabled.collectAsStateWithLifecycle()
     val gpuApps by vm.gpuApps.collectAsStateWithLifecycle()
     // Phones that have the GPU driver (see LauncherViewModel.gpuFor).
-    val gpuGraphics = remember { vm.gpuAvailable() }
+    val gpuGraphics = remember(gpuDriver) { vm.gpuAvailable() }
     val favorites by vm.tabStore.favorites.collectAsStateWithLifecycle()
     val homeLayout by vm.homeLayout.layout.collectAsStateWithLifecycle()
     val tabs = remember(apps, customTabs, pinned, favorites, homeLayout) { vm.tabs(apps, customTabs, pinned, favorites, homeLayout) }
@@ -665,6 +666,9 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
             onDisplaySettings = { context.startActivity(Intent().setClassName(context, "com.termux.x11.LoriePreferences")) },
             gpuEnabled = gpuEnabled.takeIf { vm.gpuAvailable() },
             onGpuEnabled = vm::setGpuEnabled,
+            gpuDriver = gpuDriver,
+            showGpuDriver = vm.gpuNodePresent(),
+            onGpuDriver = vm::setGpuDriver,
             appearance = appearance,
             onAppearance = vm::setAppearance,
             linuxThemes = linuxThemes,
