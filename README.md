@@ -10,22 +10,36 @@ Firefox, GIMP, VS Code, LibreOffice, all of Debian **and Flathub** on Android, e
 icon, its own window and its own card in Recents, running on the phone's GPU and wearing the
 phone's own colors. No terminal setup, no VNC, no guides to follow.
 
-[![Build](https://github.com/daryan044/tessera-linux/actions/workflows/build.yml/badge.svg)](https://github.com/daryan044/tessera-linux/actions/workflows/build.yml)
+[![Build](https://github.com/V1b3Harshal/tessera-linux/actions/workflows/build.yml/badge.svg)](https://github.com/V1b3Harshal/tessera-linux/actions/workflows/build.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 ![Android 7+](https://img.shields.io/badge/Android-7%2B-3DDC84?logo=android&logoColor=white)
 ![Root optional](https://img.shields.io/badge/root-optional-8EE3B8)
 ![Flathub](https://img.shields.io/badge/Flathub-2%2C800%2B%20apps-4A86CF?logo=flathub&logoColor=white)
 ![GPU](https://img.shields.io/badge/GPU-OpenGL%204.6%20%2B%20Vulkan-E2231A)
 
-**[⬇ Download Tessera 0.8.0 (alpha)](https://github.com/daryan044/tessera-linux/releases/download/v0.8.0/tessera-v0.8.0.apk)**
-· [▶ 1-minute demo video](https://github.com/daryan044/tessera-linux/releases/download/v0.4.0/tessera-demo.mp4)
-· [All releases](https://github.com/daryan044/tessera-linux/releases)
+**[⬇ Download the Mali build](https://github.com/V1b3Harshal/tessera-linux/releases/latest)**
+· [All releases](https://github.com/V1b3Harshal/tessera-linux/releases)
+· [Upstream Tessera](https://github.com/daryan044/tessera-linux)
 
-[<img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="54">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/daryan044/tessera-linux)
+[<img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="54">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/V1b3Harshal/tessera-linux)
 
 </div>
 
 ---
+
+> **This is a fork** of [daryan044/tessera-linux](https://github.com/daryan044/tessera-linux).
+> It adds:
+>
+> - **ARM Mali GPU acceleration** — [PR #42](https://github.com/daryan044/tessera-linux/pull/42):
+>   PanVK on `/dev/mali0` (Bifrost/Valhall) alongside Adreno's Turnip.
+> - **GPU driver picker** in Settings → Display: Auto, Adreno (Turnip), Mali (PanVK).
+> - **Agent workbench defaults**: Claude Code, OpenCode and Hermes Agent shortcuts, each
+>   installed on first launch. Firefox, GIMP, htop and xterm are no longer shortcuts; Kitty is
+>   the GUI terminal.
+>
+> The APK is debug-signed. Uninstall the official Tessera first, then install from
+> [Releases](https://github.com/V1b3Harshal/tessera-linux/releases/latest). Everything else
+> is upstream, unchanged.
 
 <table>
 <tr>
