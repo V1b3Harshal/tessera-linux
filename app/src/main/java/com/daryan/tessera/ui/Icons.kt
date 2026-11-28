@@ -357,6 +357,96 @@ object LauncherIcons {
         moveTo(15.2f, 15.2f); lineTo(20f, 20f)
     }
 
+    /** A flask: the Labs tab. */
+    val Lab = outline("Lab") {
+        moveTo(9f, 3.5f); lineTo(15f, 3.5f)
+        moveTo(10f, 3.5f); lineTo(10f, 9.5f); lineTo(5f, 19f)
+        curveTo(4.5f, 20f, 5.2f, 20.5f, 6f, 20.5f); lineTo(18f, 20.5f)
+        curveTo(18.8f, 20.5f, 19.5f, 20f, 19f, 19f); lineTo(14f, 9.5f); lineTo(14f, 3.5f)
+        moveTo(7.5f, 14.5f); lineTo(16.5f, 14.5f)
+    }
+    val Power = outline("Power") {
+        moveTo(12f, 3f); lineTo(12f, 11f)
+        moveTo(7f, 5.5f)
+        curveTo(4.6f, 7.1f, 3f, 9.9f, 3f, 13f)
+        curveTo(3f, 18f, 7f, 22f, 12f, 22f)
+        curveTo(17f, 22f, 21f, 18f, 21f, 13f)
+        curveTo(21f, 9.9f, 19.4f, 7.1f, 17f, 5.5f)
+    }
+    val Rotate = outline("Rotate") {
+        roundRect(7f, 4f, 17f, 20f, 2f)
+        moveTo(10.5f, 6.5f); lineTo(13.5f, 6.5f)
+        moveTo(3f, 8f); lineTo(3f, 4f); lineTo(7f, 4f)
+        moveTo(3f, 4f)
+        curveTo(5f, 1.5f, 8f, 0.5f, 11f, 1f)
+    }
+    val Wifi = outline("Wifi") {
+        moveTo(2.5f, 8.5f)
+        curveTo(8f, 3.5f, 16f, 3.5f, 21.5f, 8.5f)
+        moveTo(5.5f, 12f)
+        curveTo(9f, 9f, 15f, 9f, 18.5f, 12f)
+        moveTo(8.5f, 15.5f)
+        curveTo(10.5f, 14f, 13.5f, 14f, 15.5f, 15.5f)
+        moveTo(12f, 19.5f); lineTo(12.01f, 19.5f)
+    }
+    val Bug = outline("Bug") {
+        roundRect(7f, 7f, 17f, 19f, 5f)
+        moveTo(9f, 7f)
+        curveTo(9f, 4.5f, 10.3f, 3f, 12f, 3f)
+        curveTo(13.7f, 3f, 15f, 4.5f, 15f, 7f)
+        moveTo(7f, 11f); lineTo(3f, 11f)
+        moveTo(7f, 15f); lineTo(3f, 17f)
+        moveTo(17f, 11f); lineTo(21f, 11f)
+        moveTo(17f, 15f); lineTo(21f, 17f)
+        moveTo(12f, 10f); lineTo(12f, 19f)
+    }
+    val Access = outline("Access") {
+        moveTo(12f, 4f); lineTo(12.01f, 4f)
+        moveTo(4.5f, 8f); lineTo(19.5f, 8f)
+        moveTo(9f, 20f); lineTo(12f, 13f); lineTo(15f, 20f)
+        moveTo(12f, 13f); lineTo(12f, 8f)
+    }
+    val Install = outline("Install") {
+        roundRect(5f, 3f, 19f, 21f, 2.5f)
+        moveTo(9f, 8f); lineTo(15f, 8f)
+        moveTo(12f, 11.5f); lineTo(12f, 17.5f)
+        moveTo(9.5f, 15f); lineTo(12f, 17.5f); lineTo(14.5f, 15f)
+    }
+    val Dark = outline("Dark") {
+        moveTo(15f, 3.5f)
+        curveTo(9f, 4.5f, 5.5f, 9.5f, 7f, 15.5f)
+        curveTo(8.2f, 20.2f, 13f, 22.5f, 17.5f, 20.8f)
+        curveTo(13f, 19.5f, 10.5f, 14.5f, 12f, 10f)
+        curveTo(12.7f, 7.5f, 13.7f, 5.5f, 15f, 3.5f)
+        close()
+    }
+    val Restart = outline("Restart") {
+        moveTo(19.5f, 12f)
+        arcTo(7.5f, 7.5f, 0f, true, true, 17f, 6.4f)
+        moveTo(17f, 2.5f); lineTo(17f, 6.5f); lineTo(21f, 6.5f)
+    }
+    val Tune = outline("Tune") {
+        moveTo(4f, 7f); lineTo(20f, 7f)
+        moveTo(4f, 12f); lineTo(20f, 12f)
+        moveTo(4f, 17f); lineTo(20f, 17f)
+        moveTo(9f, 5f); lineTo(9f, 9f)
+        moveTo(15f, 10f); lineTo(15f, 14f)
+        moveTo(8f, 15f); lineTo(8f, 19f)
+    }
+    val Extension = outline("Extension") {
+        moveTo(4f, 4f); lineTo(10f, 4f); lineTo(10f, 10f); lineTo(4f, 10f); close()
+        moveTo(14f, 4f); lineTo(20f, 4f); lineTo(20f, 10f); lineTo(14f, 10f); close()
+        moveTo(4f, 14f); lineTo(10f, 14f); lineTo(10f, 20f); lineTo(4f, 20f); close()
+        moveTo(14f, 14f); lineTo(20f, 14f); lineTo(20f, 20f); lineTo(14f, 20f); close()
+    }
+    val Admin = outline("Admin") {
+        moveTo(12f, 3f); lineTo(20f, 6f); lineTo(20f, 11f)
+        curveTo(20f, 16f, 16.5f, 19.8f, 12f, 21.5f)
+        curveTo(7.5f, 19.8f, 4f, 16f, 4f, 11f); lineTo(4f, 6f); close()
+        moveTo(12f, 9f); lineTo(12.01f, 9f)
+        moveTo(12f, 12f); lineTo(12f, 16f)
+    }
+
     private fun PathBuilder.roundRect(l: Float, t: Float, r: Float, b: Float, rad: Float) {
         moveTo(l + rad, t); lineTo(r - rad, t)
         arcTo(rad, rad, 0f, false, true, r, t + rad); lineTo(r, b - rad)

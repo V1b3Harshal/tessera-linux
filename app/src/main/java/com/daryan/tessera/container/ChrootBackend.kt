@@ -32,9 +32,9 @@ class ChrootBackend(
         val vars = linkedMapOf(
             "R" to paths.chrootRootfs.invariantSeparatorsPath,
             // One "src:dst:ro|rw" per line; enter.sh splits on newlines.
-            "BINDS" to p.filesystem.joinToString("\n") {
+            "BINDS" to (p.filesystem.joinToString("\n") {
                 "${it.path}:${it.mountAt}:${if (it.readOnly) "ro" else "rw"}"
-            },
+            } + "\n${agentBind()}"),
             "DEVICES" to p.devices.joinToString("\n"),
             "USB_ALL" to if (p.usb) "1" else "",
             // Bound like a device, but its group (Android's "system") isn't handed over.
@@ -62,7 +62,7 @@ class ChrootBackend(
             "FP_GL_MOUNT" to ref.glMount.orEmpty(),
             // Written at /.flatpak-info only for apps cobalt starts; see Flatpak.info.
             "FP_INFO" to Flatpak.info(ref),
-            "BINDS" to p.filesystem.joinToString("\n") { "${it.path}:${it.mountAt}:${if (it.readOnly) "ro" else "rw"}" },
+            "BINDS" to (p.filesystem.joinToString("\n") { "${it.path}:${it.mountAt}:${if (it.readOnly) "ro" else "rw"}" } + "\n${agentBind()}"),
             "GPU_DEVICE" to if (session.gpu) GpuDriver.deviceNode() else "",
             "X11_DIR" to paths.x11SocketDir(session).invariantSeparatorsPath,
             "APP_UID" to appUid.toString(),
@@ -73,6 +73,10 @@ class ChrootBackend(
         )
         return suLaunch(su, vars, p.network, paths.chrootFlatpakScript)
     }
+
+    /** The agent bridge, visible to every app so harnesses inside can reach Tessera. */
+    private fun agentBind() =
+        "${paths.agentDir.invariantSeparatorsPath}:${ContainerPaths.AGENT_GUEST}:rw"
 }
 
 /** Starts [vars] in a fresh namespace with [script]; network namespace too unless [network]. */

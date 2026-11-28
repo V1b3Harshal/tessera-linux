@@ -77,7 +77,7 @@ fun FloatingDock(
             .padding(bottom = 16.dp, top = 8.dp),
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .then(if (lowPower) Modifier else Modifier.shadow(16.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.4f)))
@@ -110,7 +110,7 @@ private fun DockItem(d: Destination, selected: Boolean, onClick: () -> Unit, bad
             .clip(CircleShape)
             .background(container)
             .selectable(selected = selected, onClick = onClick, role = Role.Tab)
-            .padding(horizontal = 15.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
     ) {
         BadgedBox(badge = { badge() }) {
             Icon(d.icon, contentDescription = d.label, tint = content)

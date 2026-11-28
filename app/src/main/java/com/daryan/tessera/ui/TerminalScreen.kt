@@ -36,6 +36,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,16 +45,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.daryan.tessera.TerminalSettings
+import com.daryan.tessera.TerminalStyle
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import com.daryan.tessera.container.RunningSession
-
-private val TerminalBackground = Color(0xFF0E0F12)
 
 /** Full-screen interactive terminal for one session. */
 @Composable
@@ -65,8 +68,11 @@ fun TerminalScreen(
     val terminal = session.terminal ?: return
     BackHandler(onBack = onBack)
 
+    val context = LocalContext.current
     val density = LocalDensity.current
-    var textPx by remember { mutableStateOf(with(density) { 13.dp.roundToPx() }) }
+    val style by TerminalSettings.style.collectAsState()
+    val textPx = remember(style.sizeDp, density) { with(density) { style.sizeDp.dp.roundToPx() } }
+    val applied = remember { mutableStateOf<TerminalStyle?>(null) }
     val modifiers = remember { Modifiers() }
     var view by remember { mutableStateOf<TerminalView?>(null) }
 
@@ -76,10 +82,16 @@ fun TerminalScreen(
         onDispose { setScreenListener(session.session.id, null) }
     }
 
+    // An emulator keeps a copy of the colours it started with, so a live one is reset and redrawn.
+    LaunchedEffect(style.theme, view) {
+        terminal.emulator?.mColors?.reset()
+        view?.onScreenUpdated()
+    }
+
     Column(
         Modifier
             .fillMaxSize()
-            .background(TerminalBackground)
+            .background(Color(style.theme.background))
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding(),
@@ -115,16 +127,14 @@ fun TerminalScreen(
                 TerminalView(ctx, null).apply {
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
                     setTextSize(textPx)
+                    TerminalSettings.typeface(ctx)?.let { setTypeface(it) }
                     isFocusable = true
                     isFocusableInTouchMode = true
                     setTerminalViewClient(ViewClient(this, modifiers) { scale ->
-                        val next = (textPx * scale).toInt().coerceIn(with(density) { 8.dp.roundToPx() }, with(density) { 32.dp.roundToPx() })
-                        if (next != textPx) {
-                            textPx = next
-                            setTextSize(next)
-                        }
+                        TerminalSettings.setSize(context, TerminalSettings.style.value.sizeDp * scale)
                     })
                     attachSession(terminal)
+                    applied.value = style
                     view = this
                     post {
                         requestFocus()
@@ -132,10 +142,21 @@ fun TerminalScreen(
                     }
                 }
             },
-            update = { if (it.currentSession !== terminal) it.attachSession(terminal) },
+            update = { v ->
+                if (v.currentSession !== terminal) v.attachSession(terminal)
+                if (applied.value != style) {
+                    v.setTextSize(textPx)
+                    TerminalSettings.typeface(context)?.let { v.setTypeface(it) }
+                    applied.value = style
+                }
+            },
         )
 
-        ExtraKeys(modifiers, onKey = { code -> view?.let { sendKey(it, code) } })
+        ExtraKeys(
+            modifiers,
+            onKey = { code -> view?.let { sendKey(it, code) } },
+            onText = { text -> view?.let { sendText(it, text) } },
+        )
     }
 }
 
@@ -150,6 +171,13 @@ private fun sendKey(view: TerminalView, keyCode: Int) {
     view.onKeyUp(keyCode, KeyEvent(KeyEvent.ACTION_UP, keyCode))
 }
 
+/** Types a character or a control byte straight into the session (^C, |, ~). */
+private fun sendText(view: TerminalView, text: String) {
+    val session = view.currentSession ?: return
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    session.write(bytes, 0, bytes.size)
+}
+
 private val Keys = listOf(
     "ESC" to KeyEvent.KEYCODE_ESCAPE, "TAB" to KeyEvent.KEYCODE_TAB,
     "←" to KeyEvent.KEYCODE_DPAD_LEFT, "↓" to KeyEvent.KEYCODE_DPAD_DOWN,
@@ -158,8 +186,14 @@ private val Keys = listOf(
     "PGUP" to KeyEvent.KEYCODE_PAGE_UP, "PGDN" to KeyEvent.KEYCODE_PAGE_DOWN,
 )
 
+/** Everything an agent's TUI needs that a phone keyboard can't reach, plus the shell's own. */
+private val Text = listOf(
+    "^C" to "\u0003", "^D" to "\u0004", "^Z" to "\u001a", "^L" to "\u000c",
+    "/" to "/", "|" to "|", "-" to "-", "~" to "~", "*" to "*", "\"" to "\"", "'" to "'", ":" to ":",
+)
+
 @Composable
-private fun ExtraKeys(modifiers: Modifiers, onKey: (Int) -> Unit) {
+private fun ExtraKeys(modifiers: Modifiers, onKey: (Int) -> Unit, onText: (String) -> Unit) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
@@ -170,6 +204,7 @@ private fun ExtraKeys(modifiers: Modifiers, onKey: (Int) -> Unit) {
         Key("CTRL", toggled = modifiers.ctrl) { modifiers.ctrl = !modifiers.ctrl }
         Key("ALT", toggled = modifiers.alt) { modifiers.alt = !modifiers.alt }
         Keys.forEach { (label, code) -> Key(label) { onKey(code) } }
+        Text.forEach { (label, text) -> Key(label) { onText(text) } }
     }
 }
 

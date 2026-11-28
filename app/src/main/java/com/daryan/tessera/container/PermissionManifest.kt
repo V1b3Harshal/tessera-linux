@@ -23,6 +23,11 @@ data class PermissionManifest(
     val iconFile: String? = null,
     /** Command run inside the container, argv style. */
     val exec: List<String>,
+    /**
+     * Where the command starts, as a guest path (e.g. /home/user/Phone/projects). Null is the
+     * user's home: /root when the app runs as root, /home/user otherwise.
+     */
+    val cwd: String? = null,
     /** GUI apps get their own X display in their own tab. */
     val gui: Boolean = false,
     /** Distro packages that provide [exec]; offered for install when it's missing. */
@@ -41,6 +46,10 @@ data class PermissionManifest(
         if (exec.isEmpty()) add("exec is empty")
         if (gui && !permissions.display) add("gui apps need the display permission")
         if (desktop && !gui) add("a desktop needs gui")
+        cwd?.let {
+            if (!it.startsWith("/")) add("cwd '$it' must be absolute")
+            if (it.split('/').any { part -> part == ".." }) add("cwd '$it' must not contain ..")
+        }
         permissions.filesystem.forEach { addAll(it.validate()) }
         packages.forEach { if (!PACKAGE.matches(it)) add("package '$it' is not a valid package name") }
         permissions.devices.forEach {

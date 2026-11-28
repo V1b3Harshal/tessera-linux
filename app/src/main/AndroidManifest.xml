@@ -22,6 +22,38 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
 
+    <!-- Shizuku: a way to run as root or adb's shell when su isn't available (Privilege). -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+    <!-- Labs' hiding watch needs to know which app is in front; the grant is the Usage access
+         switch in Settings, and declaring the permission is what puts Tessera on that page. -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <!-- Granted silently by the shell the same way the Usage access op is: these two are what
+         make the watch and the assistant swap work without a trip through Settings. -->
+    <uses-permission
+        android:name="android.permission.DUMP"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Labs lists other apps' accessibility services and VPN clients; package visibility would
+         otherwise hide them all. Narrow on purpose: these intents, not QUERY_ALL_PACKAGES. -->
+    <queries>
+        <intent>
+            <action android:name="android.accessibilityservice.AccessibilityService" />
+        </intent>
+        <intent>
+            <action android:name="android.net.VpnService" />
+        </intent>
+        <!-- Shizuku, Shizuku Next and OmniShizuku: Setup checks which is installed. -->
+        <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.krishna.omnishizuku" />
+    </queries>
+
     <application
         android:name=".LauncherApplication"
         android:allowBackup="false"
@@ -65,8 +97,7 @@
             android:configChanges="fontScale|orientation|screenSize|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|screenLayout|touchscreen|uiMode|smallestScreenSize|density" />
 
         <!-- A Linux app's notification swiped away (LinuxNotifier). -->
-        <receiver android:name=".container.LinuxNotifier$Dismissed" android:exported="false" />
-        <!-- A button of a Linux media player's controls (LinuxMediaControls). -->
+        <receiver android:name=".container.LinuxNotifier$Dismissed" android:exported="false" />        <!-- A button of a Linux media player's controls (LinuxMediaControls). -->
         <receiver android:name=".container.LinuxMediaControls$Button" android:exported="false" />
 
         <!-- One task per terminal session, so each gets its own card in Recents. Both name their
@@ -84,6 +115,38 @@
         <service
             android:name=".ContainerService"
             android:exported="false" />
+
+        <!-- Labs: the poll that hides settings and applies a forced rotation for the app in front,
+             and the accessibility keep-alive. Both are foreground services because both hold a
+             device-wide state that must be put back when they go away. -->
+        <service
+            android:name=".ui.labs.LabWatchService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps per-app hiding and rotation rules in force" />
+        </service>
+        <service
+            android:name=".ui.labs.AccessibilityKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Puts pinned accessibility services back on" />
+        </service>
+        <receiver android:name=".ui.labs.LabsBootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <!-- Labs: the headless batch runners. Exported so `content call` can reach them; the
+             provider refuses any caller that is not root, the shell or Tessera by binder uid.
+             Broadcasts were the first shape, but `am broadcast` never shares the sender's uid. -->
+        <provider
+            android:name=".ui.labs.LabTriggerProvider"
+            android:authorities="com.daryan.tessera.labs"
+            android:exported="true" />
 
         <!-- Tessera in Android's "Open with" and "Share" menus, under a name that says what it
              does there. MainActivity tells these apart by this component (SharedIn). -->
@@ -144,6 +207,16 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Shizuku hands the app its binder through this (Privilege). Without Shizuku installed
+             it does nothing; Sui users get the same binder through it. -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <!-- Termux:X11's plain window would add a second launcher icon; GUI apps use its
              tagged windows, which we open ourselves. -->

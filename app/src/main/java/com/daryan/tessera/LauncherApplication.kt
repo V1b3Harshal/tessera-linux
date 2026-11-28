@@ -25,6 +25,7 @@ import com.daryan.tessera.container.RunningSession
 import com.daryan.tessera.container.SessionManager
 import com.daryan.tessera.container.X11Server
 import com.daryan.tessera.container.InstallState
+import com.daryan.tessera.container.PermissionManifest
 import com.daryan.tessera.store.CatalogState
 import com.daryan.tessera.store.InstallQueue
 import com.daryan.tessera.store.JobState
@@ -52,7 +53,11 @@ class LauncherApplication : LorieApp() {
         super.onCreate()
         // Before any screen asks what the GPU is, and before apps start with its environment.
         GpuDriver.load(this)
+        // Terminal colours are emulator-wide, so they're set before any session is created.
+        TerminalSettings.load(this)
         container = LauncherContainer(this)
+        // Agents get their socket as soon as the app runs, before any container starts.
+        container.agent.start()
         registerActivityLifecycleCallbacks(SessionWindows())
     }
 
@@ -168,6 +173,9 @@ class LauncherContainer(private val app: Application) {
     val registry = StoreRegistry(java.io.File(app.filesDir, "apps"), catalog)
     val installer = RootfsInstaller(paths, OciRegistry(), scope, Process.myUid(), Process.myUid())
 
+    /** Apps that ship with the launcher. */
+    val bundledApps: List<PermissionManifest> by lazy { loadBundledApps(app) }
+
     val queue = InstallQueue(scope, paths)
     /** Commands the user put on the launcher as icons (the Shortcuts tab). */
     val shortcuts = ShortcutStore(java.io.File(app.filesDir, "shortcuts.json"))
@@ -263,10 +271,34 @@ class LauncherContainer(private val app: Application) {
     fun droidspaces(su: String, binary: String, target: DroidspacesContainer) =
         DroidspacesBackend(paths, su, binary, target)
 
+    /**
+     * Agents' hands. Started once the app does: a socket in app storage, bound into every
+     * container, and the MCP helper that turns it into tools for whatever harness runs there.
+     */
+    val agent: com.daryan.tessera.agent.AgentBridge by lazy {
+        com.daryan.tessera.agent.AgentBridge(app, this)
+    }
+
     companion object {
         const val PREFS = "launcher"
         const val KEY_DIAGNOSTICS = "diagnostics"
         const val KEY_INTRO_SEEN = "intro_seen"
         const val KEY_LOW_POWER = "low_power"
     }
+}
+
+/**
+ * The app manifests shipped in the APK: the one list the launcher and the agent bridge read, so
+ * an app Tessera can start is an app an agent can start, with the same permissions.
+ */
+internal fun loadBundledApps(app: Application): List<PermissionManifest> {
+    val assets = app.assets
+    return assets.list("apps").orEmpty().filter { it.endsWith(".json") }.mapNotNull { file ->
+        val manifest = runCatching {
+            PermissionManifest.parse(assets.open("apps/$file").reader().use { it.readText() })
+        }.onFailure { android.util.Log.w("Launcher", "skipping apps/$file", it) }.getOrNull()
+        val errors = manifest?.validate().orEmpty()
+        if (errors.isNotEmpty()) android.util.Log.w("Launcher", "skipping apps/$file: $errors")
+        manifest?.takeIf { errors.isEmpty() }
+    }.sortedBy { it.name.lowercase() }
 }

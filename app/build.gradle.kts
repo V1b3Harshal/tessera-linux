@@ -39,8 +39,8 @@ android {
         // Deliberately 28: from 29 on, SELinux forbids exec() of files in the app's data dir,
         // which is where the rootfs lives. Same trade-off as Termux; blocks Play Store, not F-Droid.
         targetSdk = 28
-        versionCode = 19
-        versionName = "0.8.0"
+        versionCode = 21
+        versionName = "0.10.0"
 
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=none" } }
@@ -82,7 +82,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        // PrivilegedService: Shizuku starts it and hands the app the binder.
+        aidl = true
+    }
 
     externalNativeBuild {
         cmake {
@@ -123,6 +127,10 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.core)
     debugImplementation(libs.compose.ui.tooling)
+
+    // Running a command as root or adb's shell when su isn't there (Privilege).
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     implementation(libs.haze)
     implementation(libs.haze.blur.materials)

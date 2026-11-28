@@ -125,7 +125,7 @@ fun PermissionEditor(
                 when {
                     !p.adb -> "adb inside reaches only devices plugged into this phone"
                     backend.name == "Chroot" && !p.network -> "Needs Network too: without it the app is on a network of its own"
-                    else -> "adb inside reaches this phone too, as adb from a PC would: apps, settings, files. Needs root; the phone asks to allow it once"
+                    else -> "adb inside reaches this phone too, as adb from a PC would: apps, settings, files. Needs root (or Shizuku running as root) and Developer options → USB debugging; the phone asks to allow it once"
                 },
                 p.adb, null,
             ) { change(if (it) p.copy(adb = true, network = true) else p.copy(adb = false)) }

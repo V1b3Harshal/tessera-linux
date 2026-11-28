@@ -26,6 +26,22 @@ class DiagnosticsTest {
     private fun dir() = File(tmp.root, "diagnostics")
     private fun sessions() = File(dir(), "sessions").listFiles().orEmpty()
 
+    @Test fun `the structured snapshot is written where tessera state reads it`() {
+        val diagnostics = Diagnostics(dir())
+        val json = """{"ok":true,"timestamp":"2027-01-15T08:00:00Z","version":"0.10.0"}"""
+        assertTrue(diagnostics.writeSnapshot(json).isSuccess)
+        assertEquals(json, File(dir(), "state.json").readText())
+        assertEquals(File(dir(), "state.json"), diagnostics.stateFile)
+    }
+
+    @Test fun `a snapshot that cannot be written says why`() {
+        val diagnostics = Diagnostics(dir()) { false }
+        val result = diagnostics.writeSnapshot("{}")
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message.orEmpty(), "Diagnostics are off" in result.exceptionOrNull()?.message.orEmpty())
+        assertFalse(File(dir(), "state.json").exists())
+    }
+
     @Test fun `a session that failed is recorded with its command and its output`() {
         val diagnostics = Diagnostics(dir())
         diagnostics.recordSession(code, session, "PRoot", 1, "Trace/breakpoint trap")

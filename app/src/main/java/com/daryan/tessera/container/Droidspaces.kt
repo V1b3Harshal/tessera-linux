@@ -59,6 +59,7 @@ object Droidspaces {
     fun bridgeBinds(paths: ContainerPaths) = listOf(
         DroidspacesBind(paths.sessionsDir.invariantSeparatorsPath, GUEST_SESSIONS),
         DroidspacesBind(paths.droidspacesDir.invariantSeparatorsPath, GUEST_BIN, readOnly = true),
+        DroidspacesBind(paths.agentDir.invariantSeparatorsPath, ContainerPaths.AGENT_GUEST),
     )
 
     /**

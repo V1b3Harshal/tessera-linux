@@ -34,8 +34,8 @@ phone's own colors. No terminal setup, no VNC, no guides to follow.
 >   PanVK on `/dev/mali0` (Bifrost/Valhall) alongside Adreno's Turnip.
 > - **GPU driver picker** in Settings → Display: Auto, Adreno (Turnip), Mali (PanVK).
 > - **Agent workbench defaults**: Claude Code, OpenCode and Hermes Agent shortcuts, each
->   installed on first launch. Firefox, GIMP, htop and xterm are no longer shortcuts; Kitty is
->   the GUI terminal.
+>   installed on first launch. Firefox, GIMP, htop and xterm are no longer shortcuts; xterm is
+>   the desktop's GUI terminal.
 >
 > The APK is debug-signed. Uninstall the official Tessera first, then install from
 > [Releases](https://github.com/V1b3Harshal/tessera-linux/releases/latest). Everything else
@@ -368,7 +368,8 @@ with its own Recents card, theme, sound, GPU and per-app permissions.
   live, so a phone that reboots into fastboot under a new number is still there.
 - **USB drives and SD cards** appear where Linux file managers look for them.
 - **adb to this phone** *(a permission, off by default; root)*: Linux apps can run adb against
-  the phone itself, as a PC would.
+  the phone itself, as a PC would. Needs **Developer options → USB debugging** on (no cable, no
+  PC); Tessera opens adbd's port on loopback only and firewalls it off Wi-Fi.
 
 ### 🖱️ The phone as a PC trackpad
 - Pair the phone with a computer over Bluetooth, or plug it in by USB (with root), and it becomes
@@ -379,6 +380,12 @@ with its own Recents card, theme, sound, GPU and per-app permissions.
   with extra keys and pinch to zoom.
 - **Shortcuts:** your own commands as icons, in a terminal or a window, optionally as root.
   Comes with Claude Code, which installs itself on first run.
+- **Root or Shizuku:** uses su (Magisk, KernelSU, APatch) when it's there, and Shizuku — root or
+  adb's shell — when it isn't. Works with Shizuku, Shizuku Next and OmniShizuku; Setup shows which
+  is installed and running, and can open it to start or allow Tessera.
+- **Start in any folder:** an app's **Open in a folder…** button opens the Files tab to pick the
+  folder — phone storage or Debian's own — with new folder, rename and the rest right there.
+  Files → **Open with…** runs any terminal app in the folder you're in.
 - **Apps installed any way show up:** apt in a terminal, a downloaded .deb, all listed.
 - **Missing a library?** When an app stops for a missing library, program, Python module or
   GObject typelib, Tessera says what it needs, finds the Debian package with it, installs it and
@@ -399,6 +406,10 @@ with its own Recents card, theme, sound, GPU and per-app permissions.
 - **Config editor** for .bashrc, apt sources, hosts and more, without a terminal.
 - **Keeps running in the background:** a foreground service holds sessions, and Setup lifts
   Android's background process limit in one tap (with root) or shows the adb command.
+- **Labs from adb or an agent:** drop `intents.json` (or `debloat.txt`) in
+  `Android/data/com.daryan.tessera/files/labs/` and run
+  `content call --uri content://com.daryan.tessera.labs --method intents` (or `--method debloat`);
+  the JSON answer lands in `intents.out` / `debloat.out` next to it. Root or adb shell only.
 - **Material 3 Expressive** design with dynamic colors, blur and your own tabs, pins and
   favorites.
 - **Help that knows how Tessera works:** an intro on first run, and when an app misbehaves, the

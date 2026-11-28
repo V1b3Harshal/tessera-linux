@@ -9,6 +9,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Switch
@@ -77,6 +78,8 @@ fun AppSheet(
     customTabs: List<CustomTab>,
     onToggleTab: (String) -> Unit,
     onLaunch: () -> Unit,
+    /** "Open in a folder…": the Files tab picks the folder, then this run starts there. Null hides it. */
+    onLaunchIn: (() -> Unit)? = null,
     onInstall: () -> Unit,
     onDismiss: () -> Unit,
     /** Whether the user changed this app's permissions. */
@@ -110,24 +113,71 @@ fun AppSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    Text(
+                        if (app.permissions.root) {
+                            if (backend is com.daryan.tessera.container.ProotBackend) {
+                                "Runs as root inside Linux (PRoot's fake root: it can't touch Android)."
+                            } else {
+                                "Runs as root inside Linux, through Android's root shell."
+                            }
+                        } else {
+                            "Runs as your unprivileged Linux user."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 
             Spacer(Modifier.height(24.dp))
             val needsInstall = installed == false
-            Button(
-                onClick = if (needsInstall) onInstall else onLaunch,
-                enabled = blocker == null,
-                modifier = Modifier.fillMaxWidth().height(56.dp),
+            Surface(
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .combinedClickable(
+                        enabled = blocker == null,
+                        onClick = { if (needsInstall) onInstall() else onLaunch() },
+                        onLongClick = if (!needsInstall) onLaunchIn else null,
+                    ),
             ) {
-                if (blocker == null) {
-                    Icon(if (needsInstall) Icons.Rounded.Add else Icons.Rounded.PlayArrow, null)
-                    Spacer(Modifier.width(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 24.dp),
+                ) {
+                    if (blocker == null) {
+                        Icon(if (needsInstall) Icons.Rounded.Add else Icons.Rounded.PlayArrow, null)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        blocker ?: if (needsInstall) "Install ${app.name}" else "Open ${app.name}",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
                 }
-                Text(
-                    blocker ?: if (needsInstall) "Install ${app.name}" else "Open ${app.name}",
-                    style = MaterialTheme.typography.titleSmall,
-                )
+            }
+            if (!needsInstall && blocker == null && onLaunchIn != null) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    onClick = onLaunchIn,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                    ) {
+                        Icon(LauncherIcons.Folder, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open in a folder…", style = MaterialTheme.typography.titleSmall)
+                    }
+                }
             }
             if (needsInstall && blocker == null) {
                 Text(

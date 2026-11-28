@@ -73,17 +73,48 @@ class GuestShell private constructor(private val process: Process) : Closeable {
         }
     }
 
+    /**
+     * As [run], but hands each line of output to [onOutput] while the command runs, so an
+     * installer's log fills in instead of appearing all at once. [onOutput] is called on the IO
+     * thread, once per line.
+     */
+    suspend fun runStreaming(script: String, onOutput: (String) -> Unit): Result = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (!process.isAlive) throw IOException(died())
+            val wrapped = "{ e=\$( { $script\n} </dev/null 2>&1 >&3 3>&- ); s=\$?; } 3>&1; " +
+                "printf '\\0\\036%s\\036%s\\0\\036\\036' \"\$s\" \"\$e\"\n"
+            try {
+                stdin.write(wrapped.toByteArray())
+                stdin.flush()
+                read(onOutput)
+            } catch (e: IOException) {
+                throw IOException(died(), e)
+            }
+        }
+    }
+
     /** Reads up to the end marker the wrapper prints: \0 \036 status \036 stderr \0 \036 \036. */
-    private fun read(): Result {
+    private fun read(onOutput: ((String) -> Unit)? = null): Result {
         val out = ByteArrayOutputStream()
+        val line = StringBuilder()
         var prev = -1
         while (true) {
             val b = input.read()
             if (b < 0) throw IOException("end of stream")
             if (prev == 0 && b == 0x1e) break
-            if (prev >= 0) out.write(prev)
+            if (prev >= 0) {
+                out.write(prev)
+                if (onOutput != null) {
+                    line.append(prev.toChar())
+                    if (prev == '\n'.code) {
+                        onOutput(line.toString())
+                        line.setLength(0)
+                    }
+                }
+            }
             prev = b
         }
+        if (onOutput != null && line.isNotEmpty()) onOutput(line.toString())
         val status = StringBuilder()
         while (true) {
             val b = input.read()

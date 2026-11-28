@@ -35,6 +35,8 @@ data class FileEntry(
 ) {
     val hidden get() = name.startsWith('.')
     val extension get() = if (isDir) "" else name.substringAfterLast('.', "").lowercase()
+    /** A file any of whose execute bits is set. */
+    val executable get() = !isDir && !broken && mode and 0x49 != 0
 }
 
 /** What a .deb file installs. */
@@ -159,6 +161,23 @@ class GuestFiles private constructor(
 
     suspend fun has(command: String) = shell.run("command -v ${q(command)} >/dev/null").ok
 
+    /** Every executable on the guest's PATH, for making launcher shortcuts; see [PROGRAM_SCAN]. */
+    suspend fun programs(): List<Program> = shell.run(PROGRAM_SCAN).text.lineSequence().mapNotNull { line ->
+        val parts = line.split('\t')
+        if (parts.size != 2) return@mapNotNull null
+        val name = parts[0]
+        val path = parts[1]
+        if (name.isBlank() || !path.startsWith("/")) return@mapNotNull null
+        Program(name, path)
+    // One tile per executable: several names can point at the same file.
+    }.distinctBy { it.path }.sortedBy { it.name }.toList()
+
+    /** Runs [script] in this shell; Setup uses it for agent checks and installs. */
+    suspend fun run(script: String) = shell.run(script)
+
+    /** As [run], with each output line handed to [onOutput] while the command runs. */
+    suspend fun runStreaming(script: String, onOutput: (String) -> Unit) = shell.runStreaming(script, onOutput)
+
     /** Packs [paths], which share a folder, into [archive]. */
     suspend fun compress(paths: List<String>, archive: String, format: ArchiveFormat) {
         val dir = paths.first().substringBeforeLast('/').ifEmpty { "/" }
@@ -205,6 +224,11 @@ class GuestFiles private constructor(
     /** Gives [path] [reference]'s owner when this shell is root, so the user's apps can change what it made. */
     suspend fun ownLike(path: String, reference: String) {
         shell.run("[ \"\$(id -u)\" != 0 ] || chown --reference=${q(reference)} -- ${q(path)}")
+    }
+
+    /** As [ownLike], for everything inside [path]: what root copied or unpacked for the user. */
+    suspend fun ownLikeDeep(path: String, reference: String) {
+        shell.run("[ \"\$(id -u)\" != 0 ] || chown -R --reference=${q(reference)} -- ${q(path)}")
     }
 
     /** Removes an [export]ed copy. */
@@ -421,8 +445,8 @@ class GuestFiles private constructor(
         }
 
         /**
-         * A shell for the Files tab: Android's [volumes] bound at their own paths, network off,
-         * as root inside when [root].
+         * A shell for the Files tab: Android's [volumes] bound at their own paths, as root inside
+         * when [root]. [network] is on for agent installs, which download from the internet.
          */
         suspend fun start(
             backend: ContainerBackend,
@@ -430,6 +454,7 @@ class GuestFiles private constructor(
             volumes: List<String>,
             root: Boolean,
             sessionId: String,
+            network: Boolean = false,
         ): GuestFiles {
             val transfer = File(paths.cacheDir, "files-transfer").apply { mkdirs() }
             val app = PermissionManifest(
@@ -439,6 +464,7 @@ class GuestFiles private constructor(
                 permissions = Permissions(
                     filesystem = volumes.map { FsGrant(it) } + FsGrant(transfer.invariantSeparatorsPath, TRANSFER),
                     root = root,
+                    network = network,
                 ),
             )
             return GuestFiles(GuestShell.start(backend, paths, app, sessionId), transfer, root)

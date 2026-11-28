@@ -9,12 +9,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
 import android.text.format.DateUtils
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -46,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,6 +61,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.daryan.tessera.BackendMode
 import com.daryan.tessera.CustomTab
+import com.daryan.tessera.TerminalFont
+import com.daryan.tessera.TerminalSettings
+import com.daryan.tessera.TerminalTheme
 import com.daryan.tessera.UpdateState
 import com.daryan.tessera.X11Input
 import com.daryan.tessera.container.Appearance
@@ -68,6 +75,7 @@ import com.daryan.tessera.container.GpuDriverKind
 import com.daryan.tessera.container.HostStatus
 import com.daryan.tessera.container.InstallState
 import com.daryan.tessera.store.CatalogState
+import kotlin.math.roundToInt
 
 /**
  * Everything that is set once, in one place, from what people change most to what they rarely
@@ -195,6 +203,50 @@ fun SettingsScreen(
                     }
                 }
                 Row(Icons.Rounded.Settings, "Size and resolution", "How big Linux windows draw, and more display options", onClick = onDisplaySettings)
+            }
+
+            Group("Terminal") {
+                val style by TerminalSettings.style.collectAsState()
+                Row(
+                    LauncherIcons.Terminal, "Terminal look",
+                    "${style.font.label}, ${style.theme.label}, ${style.sizeDp.roundToInt()} pt. Applies to every session, including agents",
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    TerminalFont.entries.forEachIndexed { i, font ->
+                        SegmentedButton(
+                            selected = style.font == font,
+                            onClick = { TerminalSettings.setFont(context, font) },
+                            shape = SegmentedButtonDefaults.itemShape(i, TerminalFont.entries.size),
+                        ) { Text(font.label, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+                    }
+                }
+                androidx.compose.foundation.layout.Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    TerminalTheme.entries.forEach { theme ->
+                        FilterChip(
+                            selected = style.theme == theme,
+                            onClick = { TerminalSettings.setTheme(context, theme) },
+                            label = { Text(theme.label, maxLines = 1) },
+                        )
+                    }
+                }
+                Row(
+                    LauncherIcons.Terminal, "Text size",
+                    "Pinch in a session to change it too",
+                    action = {
+                        androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            IconButton(onClick = { TerminalSettings.setSize(context, style.sizeDp - 1f) }) {
+                                Text("\u2212", style = MaterialTheme.typography.titleMedium)
+                            }
+                            Text("${style.sizeDp.roundToInt()}", style = MaterialTheme.typography.titleMedium)
+                            IconButton(onClick = { TerminalSettings.setSize(context, style.sizeDp + 1f) }) {
+                                Icon(Icons.Rounded.Add, "Bigger")
+                            }
+                        }
+                    },
+                )
             }
 
             Group("Touch in Linux windows") {

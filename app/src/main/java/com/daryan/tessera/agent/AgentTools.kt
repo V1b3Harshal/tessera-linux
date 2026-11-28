@@ -1,0 +1,865 @@
+// Copyright (C) 2026 Daryan Kamaran Karim
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package com.daryan.tessera.agent
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import com.daryan.tessera.BackendMode
+import com.daryan.tessera.Shortcut
+import com.daryan.tessera.container.FsGrant
+import com.daryan.tessera.container.HostProbe
+import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.container.Permissions
+import com.daryan.tessera.container.Privilege
+import com.daryan.tessera.ui.labs.DebloatRunner
+import com.daryan.tessera.ui.labs.IntentRunner
+import com.daryan.tessera.ui.labs.Lab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import android.util.Base64
+
+/**
+ * The tools themselves. Each one wraps something the app already does; none reimplements a
+ * feature, so an agent and the UI cannot drift apart.
+ */
+internal fun registerAgentTools(bridge: AgentBridge) {
+    val registry = bridge.registry
+    val container = bridge.container
+    val context = bridge.context
+
+    fun add(
+        name: String,
+        group: String,
+        title: String,
+        description: String,
+        input: JSONObject,
+        readOnly: Boolean = false,
+        destructive: Boolean = false,
+        handler: suspend (JSONObject, AgentCall) -> Any?,
+    ) = registry.register(AgentTool(name, group, title, description, input, readOnly, destructive, handler))
+
+    // ---- what this phone is ---------------------------------------------------------------
+
+    add(
+        "tessera.info",
+        "tessera",
+        "Phone and Tessera info",
+        "Version, Android release, root/Shizuku state, backend mode, Linux install state and running sessions.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        val probe = withContext(Dispatchers.IO) { HostProbe(container.paths).probe() }
+        val privilege = Privilege.status(context, probe.su)
+        val mode = runCatching {
+            BackendMode.valueOf(
+                context.getSharedPreferences("launcher", Context.MODE_PRIVATE)
+                    .getString("backend_mode", null)!!,
+            )
+        }.getOrDefault(BackendMode.PROOT)
+        val chroot = withContext(Dispatchers.IO) {
+            probe.su?.let { HostProbe(container.paths).chrootInstalled(it) }
+        }
+        JSONObject()
+            .put(
+                "app",
+                JSONObject()
+                    .put("package", context.packageName)
+                    .put("version", bridge.versionName())
+                    .put("versionCode", bridge.versionCode()),
+            )
+            .put(
+                "android",
+                JSONObject()
+                    .put("release", Build.VERSION.RELEASE)
+                    .put("sdk", Build.VERSION.SDK_INT)
+                    .put("device", Build.DEVICE)
+                    .put("model", Build.MODEL)
+                    .put("manufacturer", Build.MANUFACTURER)
+                    .put("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: ""),
+            )
+            .put(
+                "privilege",
+                JSONObject()
+                    .put("su", probe.su ?: JSONObject.NULL)
+                    .put("shizuku", privilege.shizuku.name.lowercase())
+                    .put("shizukuLabel", privilege.shizuku.label)
+                    .put("backend", privilege.backend ?: JSONObject.NULL),
+            )
+            .put("backendMode", mode.name)
+            .put(
+                "linux",
+                JSONObject()
+                    .put("prootInstalled", probe.prootRootfs)
+                    .put("chrootInstalled", chroot ?: JSONObject.NULL)
+                    .put("prootRoot", container.paths.prootRootfs.path)
+                    .put("chrootRoot", container.paths.chrootRootfs.path),
+            )
+            .put(
+                "sessions",
+                JSONArray(container.sessions.sessions.value.map { it.session.id }),
+            )
+            .put(
+                "bridge",
+                JSONObject()
+                    .put("guestDir", com.daryan.tessera.container.ContainerPaths.AGENT_GUEST)
+                    .put("revision", registry.revision())
+                    .put("tools", registry.size),
+            )
+    }
+
+    add(
+        "tessera.state",
+        "tessera",
+        "State snapshot",
+        "Tessera's own snapshot of this phone: what is installed, which backends work, and what failed recently. Read it before changing anything.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ -> bridge.stateText() }
+
+    add(
+        "tessera.changelog",
+        "tessera",
+        "What changed",
+        "Tools added, removed or changed since earlier runs of Tessera, newest first.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ -> bridge.changelog() }
+
+    add(
+        "tessera.config",
+        "tessera",
+        "Read agent settings",
+        "Your own rules and switches: extra instructions, extra skill notes, disabled tools, and per-harness install toggles. The same files are editable from Tessera's Setup.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        JSONObject()
+            .put("config", bridge.config())
+            .put("instructions", bridge.userText("instructions.md"))
+            .put("skill", bridge.userText("skill.md"))
+            .put(
+                "files",
+                JSONObject()
+                    .put("instructions", File(bridge.dir, "instructions.md").path)
+                    .put("skill", File(bridge.dir, "skill.md").path)
+                    .put("config", File(bridge.dir, "config.json").path),
+            )
+    }
+
+    add(
+        "tessera.configure",
+        "tessera",
+        "Change agent settings",
+        "Writes your rules, extra skill notes or switches. Only the fields you send change. `disabledTools` hides tools from every harness; `harnesses` turns install into a named harness off. Reconnect or reinstall to apply skill text.",
+        objectSchema(
+            JSONObject()
+                .put("instructions", stringProperty("Rules appended to Tessera's instructions. Empty clears them."))
+                .put("skill", stringProperty("Extra notes appended to the generated skill. Empty clears them."))
+                .put("disabledTools", stringProperty("JSON array of tool names to hide, e.g. [\"shell.device\"]."))
+                .put("harnesses", stringProperty("JSON object of harness id to true/false, e.g. {\"codex\":false}.")),
+        ),
+    ) { args, _ ->
+        if (args.has("instructions")) {
+            File(bridge.dir, "instructions.md").writeText(args.optString("instructions"))
+        }
+        if (args.has("skill")) {
+            File(bridge.dir, "skill.md").writeText(args.optString("skill"))
+        }
+        if (args.has("disabledTools") || args.has("harnesses")) {
+            val config = bridge.config()
+            if (args.has("disabledTools")) {
+                config.put("disabledTools", JSONArray(args.optString("disabledTools")))
+            }
+            if (args.has("harnesses")) {
+                config.put("harnesses", JSONObject(args.optString("harnesses")))
+            }
+            File(bridge.dir, "config.json").writeText(config.toString(2))
+        }
+        // Connected MCP clients reload their list; skill text changes on the next install.
+        bridge.toolsChanged()
+        JSONObject()
+            .put("ok", true)
+            .put("config", bridge.config())
+            .put("instructions", bridge.userText("instructions.md"))
+            .put("skill", bridge.userText("skill.md"))
+    }
+
+    // ---- Linux apps -----------------------------------------------------------------------
+
+    add(
+        "apps.list",
+        "apps",
+        "List Linux apps",
+        "Every app and shortcut Tessera can launch, with its permissions. Filter by category or a text query.",
+        objectSchema(
+            JSONObject()
+                .put("category", stringProperty("Only this launcher category."))
+                .put("query", stringProperty("Match in the name, id or description.")),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val category = args.optionalString("category")
+        val query = args.optionalString("query")?.lowercase()
+        JSONArray().also { out ->
+            bridge.apps()
+                .filter { category == null || it.category == category }
+                .filter {
+                    query == null || listOf(it.name, it.id, it.description).any { text -> query in text.lowercase() }
+                }
+                .forEach { app ->
+                    val effective = bridge.applyOverrides(app)
+                    out.put(
+                        JSONObject()
+                            .put("id", app.id)
+                            .put("name", app.name)
+                            .put("description", app.description)
+                            .put("category", app.category)
+                            .put("gui", app.gui)
+                            .put("desktop", app.desktop)
+                            .put("exec", JSONArray(app.exec))
+                            .put("packages", JSONArray(app.packages))
+                            .put("permissions", permissionsJson(effective.permissions)),
+                    )
+                }
+        }
+    }
+
+    add(
+        "apps.launch",
+        "apps",
+        "Launch a Linux app",
+        "Starts an app or shortcut from apps.list, exactly as its launcher icon would. Returns the session id to follow with sessions.log.",
+        objectSchema(
+            JSONObject().put("id", stringProperty("The app id from apps.list.")),
+            required = listOf("id"),
+        ),
+    ) { args, _ ->
+        val id = args.requireString("id")
+        val app = bridge.apps().firstOrNull { it.id == id }
+            ?: throw IllegalArgumentException("No app with id '$id'; call apps.list")
+        bridge.launch(bridge.applyOverrides(app))
+    }
+
+    // ---- running sessions -----------------------------------------------------------------
+
+    add(
+        "sessions.list",
+        "sessions",
+        "List sessions",
+        "Apps running now and recently ended, with their pids, backends and status.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        JSONArray().also { out ->
+            container.sessions.sessions.value.forEach { s ->
+                out.put(
+                    JSONObject()
+                        .put("id", s.session.id)
+                        .put("app", s.app.name)
+                        .put("appId", s.app.id)
+                        .put("backend", s.backend)
+                        .put("pid", s.pid)
+                        .put("running", s.running)
+                        .put("status", s.statusLabel)
+                        .put("title", s.title ?: JSONObject.NULL)
+                        .put("exitCode", s.exitCode ?: JSONObject.NULL)
+                        .put("windows", s.windows.windows.size),
+                )
+            }
+        }
+    }
+
+    add(
+        "sessions.log",
+        "sessions",
+        "Read a session's output",
+        "The text an app printed. For a terminal app this is its screen; for a GUI app the end of its output. Use it to diagnose a launch that failed.",
+        objectSchema(
+            JSONObject()
+                .put("id", stringProperty("The session id from sessions.list."))
+                .put("tail", integerProperty("Last N lines (default 400, max 4000).", 400)),
+            required = listOf("id"),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val id = args.requireString("id")
+        val session = container.sessions.byId(id)
+            ?: throw IllegalArgumentException("No session $id; call sessions.list")
+        val lines = args.optInt("tail", 400).coerceIn(1, 4000)
+        val log = session.log
+        JSONObject()
+            .put("id", id)
+            .put("app", session.app.name)
+            .put("running", session.running)
+            .put("status", session.statusLabel)
+            .put("text", log.lines().takeLast(lines).joinToString("\n"))
+    }
+
+    add(
+        "sessions.stop",
+        "sessions",
+        "Stop a session",
+        "Ends a running app, as its card's Stop button does.",
+        objectSchema(
+            JSONObject().put("id", stringProperty("The session id from sessions.list.")),
+            required = listOf("id"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val id = args.requireString("id")
+        container.sessions.byId(id) ?: throw IllegalArgumentException("No session $id")
+        container.sessions.stop(id)
+        JSONObject().put("stopped", id)
+    }
+
+    // ---- files ----------------------------------------------------------------------------
+
+    add(
+        "files.list",
+        "files",
+        "List a phone folder",
+        "Lists a folder in Android's shared storage (or Tessera's diagnostics folder). Paths are Android paths, not container paths.",
+        objectSchema(
+            JSONObject()
+                .put("path", stringProperty("Absolute path, e.g. /sdcard/Download.", default = "/sdcard"))
+                .put("limit", integerProperty("Maximum entries (default 200, max 2000).", 200)),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val file = allowedFile(bridge, args.optionalString("path") ?: "/sdcard")
+        if (!file.exists()) throw IllegalArgumentException("No such folder: ${file.path}")
+        if (!file.isDirectory) throw IllegalArgumentException("Not a folder: ${file.path}")
+        val limit = args.optInt("limit", 200).coerceIn(1, 2000)
+        val entries = file.listFiles().orEmpty()
+            .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+        JSONObject()
+            .put("path", file.path)
+            .put("count", entries.size)
+            .put(
+                "entries",
+                JSONArray().also { out ->
+                    entries.take(limit).forEach { f ->
+                        out.put(
+                            JSONObject()
+                                .put("name", f.name)
+                                .put("path", f.path)
+                                .put("directory", f.isDirectory)
+                                .put("size", if (f.isFile) f.length() else JSONObject.NULL)
+                                .put("modified", f.lastModified()),
+                        )
+                    }
+                },
+            )
+    }
+
+    add(
+        "files.read",
+        "files",
+        "Read a phone file",
+        "Reads a file in Android's shared storage. Text by default; set base64 for binary.",
+        objectSchema(
+            JSONObject()
+                .put("path", stringProperty("Absolute Android path."))
+                .put("maxBytes", integerProperty("Read at most this many bytes (default 131072).", 131_072))
+                .put("base64", booleanProperty("Return bytes as base64 instead of text.", false)),
+            required = listOf("path"),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val file = allowedFile(bridge, args.requireString("path"))
+        if (!file.isFile) throw IllegalArgumentException("Not a file: ${file.path}")
+        val max = args.optInt("maxBytes", 131_072).coerceIn(1, 8_000_000)
+        val bytes = file.inputStream().use { input ->
+            val buffer = ByteArray(max)
+            var read = 0
+            while (read < max) {
+                val n = input.read(buffer, read, max - read)
+                if (n < 0) break
+                read += n
+            }
+            buffer.copyOf(read)
+        }
+        val base64 = args.optBoolean("base64", false)
+        JSONObject()
+            .put("path", file.path)
+            .put("size", file.length())
+            .put("truncated", file.length() > bytes.size)
+            .put(
+                if (base64) "base64" else "text",
+                if (base64) Base64.encodeToString(bytes, Base64.NO_WRAP)
+                else bytes.toString(Charsets.UTF_8),
+            )
+    }
+
+    add(
+        "files.write",
+        "files",
+        "Write a phone file",
+        "Writes a file in Android's shared storage, creating folders as needed. Text by default; set base64 for binary.",
+        objectSchema(
+            JSONObject()
+                .put("path", stringProperty("Absolute Android path."))
+                .put("content", stringProperty("The text or base64 content."))
+                .put("base64", booleanProperty("Content is base64.", false))
+                .put("append", booleanProperty("Append instead of replacing.", false)),
+            required = listOf("path", "content"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val file = allowedFile(bridge, args.requireString("path"))
+        val content = args.requireString("content")
+        val bytes = if (args.optBoolean("base64", false)) Base64.decode(content, Base64.DEFAULT)
+        else content.toByteArray()
+        withContext(Dispatchers.IO) {
+            file.parentFile?.mkdirs()
+            if (args.optBoolean("append", false)) file.appendBytes(bytes) else file.writeBytes(bytes)
+        }
+        JSONObject().put("path", file.path).put("bytes", bytes.size)
+    }
+
+    // ---- the phone itself -----------------------------------------------------------------
+
+    add(
+        "shell.device",
+        "device",
+        "Run a shell command on Android",
+        "Runs a command as root (su) or with adb's identity (Shizuku). This is the escape hatch for anything no other tool covers: pm, settings, cmd, dumpsys, logcat, ip.",
+        objectSchema(
+            JSONObject()
+                .put("command", stringProperty("The shell command, run with /system/bin/sh."))
+                .put("timeoutMs", integerProperty("Give up after this long (default 120000).", 120_000)),
+            required = listOf("command"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val command = args.requireString("command")
+        val timeout = args.optLong("timeoutMs", 120_000).coerceIn(1_000, 600_000)
+        val su = bridge.su
+        val exec = Privilege.exec(context, su, command, timeout)
+            ?: throw IllegalStateException(
+                "No root or Shizuku access. Enable su, or start Shizuku and allow Tessera in Setup.",
+            )
+        JSONObject()
+            .put("code", exec.code)
+            .put("stdout", exec.out.take(200_000))
+            .put("stderr", exec.err.take(20_000))
+            .put("identity", if (su != null) "root" else "shizuku")
+    }
+
+    add(
+        "device.settings.get",
+        "device",
+        "Read an Android setting",
+        "Reads one key from the system, secure or global settings namespace.",
+        objectSchema(
+            JSONObject()
+                .put("namespace", stringProperty("system, secure or global.", listOf("system", "secure", "global")))
+                .put("key", stringProperty("The setting's key.")),
+            required = listOf("namespace", "key"),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val namespace = settingNamespace(args.requireString("namespace"))
+        val key = args.requireString("key")
+        JSONObject()
+            .put("namespace", namespace)
+            .put("key", key)
+            .put("value", Lab.setting(context, bridge.su, namespace, key) ?: JSONObject.NULL)
+    }
+
+    add(
+        "device.settings.put",
+        "device",
+        "Change an Android setting",
+        "Writes one key in the system, secure or global settings namespace. Needs root or WRITE_SECURE_SETTINGS.",
+        objectSchema(
+            JSONObject()
+                .put("namespace", stringProperty("system, secure or global.", listOf("system", "secure", "global")))
+                .put("key", stringProperty("The setting's key."))
+                .put("value", stringProperty("The new value.")),
+            required = listOf("namespace", "key", "value"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val namespace = settingNamespace(args.requireString("namespace"))
+        val key = args.requireString("key")
+        val value = args.requireString("value")
+        val ok = Lab.putSetting(context, bridge.su, namespace, key, value)
+        JSONObject().put("ok", ok).put("namespace", namespace).put("key", key).put("value", value)
+    }
+
+    add(
+        "device.packages",
+        "device",
+        "List Android packages",
+        "Installed package names, optionally only user-installed or only system apps.",
+        objectSchema(
+            JSONObject().put(
+                "filter",
+                stringProperty("all, user or system.", listOf("all", "user", "system")),
+            ),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val filter = args.optionalString("filter") ?: "all"
+        val flag = when (filter) {
+            "user" -> " -3"
+            "system" -> " -s"
+            else -> ""
+        }
+        val names = Lab.lines(context, bridge.su, "pm list packages$flag")
+            .map { it.removePrefix("package:").trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sorted()
+        JSONObject().put("filter", filter).put("count", names.size).put("packages", JSONArray(names))
+    }
+
+    // ---- Labs -----------------------------------------------------------------------------
+
+    add(
+        "intents.run",
+        "labs",
+        "Run Android intents",
+        "Runs a batch of activities or broadcasts, one per line (or a JSON array), and returns each result. Same format as Labs → Batch.",
+        objectSchema(
+            JSONObject().put("batch", stringProperty("The batch text. Omit to use Labs' saved labs/intents.json.")),
+        ),
+    ) { args, _ -> IntentRunner.run(context, args.optionalString("batch")) }
+
+    add(
+        "debloat.run",
+        "labs",
+        "Debloat Android packages",
+        "Applies a debloat plan, one `action package` per line (or a JSON array), and returns each step's result. Same format as Labs → Debloat.",
+        objectSchema(
+            JSONObject().put("plan", stringProperty("The plan text. Omit to use Labs' saved labs/debloat.txt.")),
+        ),
+        destructive = true,
+    ) { args, _ -> DebloatRunner.run(context, args.optionalString("plan")) }
+
+    // ---- the user's attention -------------------------------------------------------------
+
+    add(
+        "clipboard.get",
+        "ui",
+        "Read the clipboard",
+        "The phone's current clipboard text. Android may hide it while Tessera is in the background.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+        JSONObject().put("text", text ?: JSONObject.NULL)
+    }
+
+    add(
+        "clipboard.set",
+        "ui",
+        "Set the clipboard",
+        "Puts text on the phone's clipboard.",
+        objectSchema(
+            JSONObject().put("text", stringProperty("What to copy.")),
+            required = listOf("text"),
+        ),
+    ) { args, _ ->
+        val text = args.requireString("text")
+        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Tessera", text))
+        JSONObject().put("copied", text.length)
+    }
+
+    add(
+        "notifications.post",
+        "ui",
+        "Show a notification",
+        "Shows a notification from Tessera: a result the user should see without switching back to the terminal.",
+        objectSchema(
+            JSONObject()
+                .put("title", stringProperty("Notification title."))
+                .put("message", stringProperty("Body text.")),
+            required = listOf("title", "message"),
+        ),
+    ) { args, _ ->
+        val title = args.requireString("title")
+        val message = args.requireString("message")
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Agent", NotificationManager.IMPORTANCE_DEFAULT),
+            )
+            android.app.Notification.Builder(context, CHANNEL)
+        } else {
+            @Suppress("DEPRECATION")
+            android.app.Notification.Builder(context)
+        }
+        val notification = builder
+            .setSmallIcon(context.applicationInfo.icon)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(android.app.Notification.BigTextStyle().bigText(message))
+            .setAutoCancel(true)
+            .build()
+        manager.notify(NOTIFICATION_ID.incrementAndGet(), notification)
+        JSONObject().put("shown", true)
+    }
+
+    add(
+        "open.url",
+        "ui",
+        "Open a link",
+        "Opens a URL in the phone's browser (or the app that handles it).",
+        objectSchema(
+            JSONObject().put("url", stringProperty("An http, https or other URI.")),
+            required = listOf("url"),
+        ),
+    ) { args, _ ->
+        val url = args.requireString("url")
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        JSONObject().put("opened", url)
+    }
+
+    // ---- permissions and shortcuts --------------------------------------------------------
+
+    add(
+        "permissions.get",
+        "permissions",
+        "Read an app's permissions",
+        "What a Linux app may touch right now, after the user's changes.",
+        objectSchema(
+            JSONObject().put("id", stringProperty("The app id from apps.list.")),
+            required = listOf("id"),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val id = args.requireString("id")
+        val app = bridge.apps().firstOrNull { it.id == id }
+            ?: throw IllegalArgumentException("No app with id '$id'")
+        JSONObject().put("id", id).put("name", app.name).put("permissions", permissionsJson(bridge.applyOverrides(app).permissions))
+    }
+
+    add(
+        "permissions.set",
+        "permissions",
+        "Change an app's permissions",
+        "Changes the permissions a Linux app launches with. Only the fields you send change. The same validation as the app's sheet applies.",
+        objectSchema(
+            JSONObject()
+                .put("id", stringProperty("The app id from apps.list."))
+                .put("network", booleanProperty("Reach the network."))
+                .put("display", booleanProperty("Open windows (needed by GUI apps)."))
+                .put("audio", booleanProperty("Play sound."))
+                .put("microphone", booleanProperty("Record sound."))
+                .put("root", booleanProperty("Run as root inside the container."))
+                .put("usb", booleanProperty("All USB devices."))
+                .put("drives", booleanProperty("USB drives and SD cards."))
+                .put("adb", booleanProperty("Control this phone's adb."))
+                .put("filesystem", stringProperty("JSON array of {path, mountAt, readOnly} grants."))
+                .put("devices", stringProperty("JSON array of /dev paths.")),
+            required = listOf("id"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val id = args.requireString("id")
+        val app = bridge.apps().firstOrNull { it.id == id }
+            ?: throw IllegalArgumentException("No app with id '$id'")
+        val current = app.permissions
+        val next = current.copy(
+            network = args.optBoolean("network", current.network),
+            display = args.optBoolean("display", current.display),
+            audio = args.optBoolean("audio", current.audio),
+            microphone = args.optBoolean("microphone", current.microphone),
+            root = args.optBoolean("root", current.root),
+            usb = args.optBoolean("usb", current.usb),
+            drives = args.optBoolean("drives", current.drives),
+            adb = args.optBoolean("adb", current.adb),
+            filesystem = args.optString("filesystem").takeIf { it.isNotBlank() }?.let { text ->
+                JSONArray(text).let { array ->
+                    (0 until array.length()).map { i ->
+                        val o = array.getJSONObject(i)
+                        FsGrant(
+                            path = o.requireString("path"),
+                            mountAt = o.optString("mountAt").ifBlank { o.requireString("path") },
+                            readOnly = o.optBoolean("readOnly", false),
+                        )
+                    }
+                }
+            } ?: current.filesystem,
+            devices = args.optString("devices").takeIf { it.isNotBlank() }?.let { text ->
+                JSONArray(text).let { array -> (0 until array.length()).map { array.getString(it) } }
+            } ?: current.devices,
+        )
+        val problems = container.permissions.set(app, next, current)
+        if (problems.isNotEmpty()) JSONObject().put("ok", false).put("problems", JSONArray(problems))
+        else JSONObject().put("ok", true).put("permissions", permissionsJson(next))
+    }
+
+    add(
+        "shortcuts.list",
+        "shortcuts",
+        "List shortcuts",
+        "Commands the user put on the launcher, with their window/root flags.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        JSONArray().also { out ->
+            container.shortcuts.shortcuts.value.forEach { s ->
+                out.put(
+                    JSONObject()
+                        .put("id", s.id)
+                        .put("name", s.name)
+                        .put("description", s.description)
+                        .put("command", s.command)
+                        .put("window", s.window)
+                        .put("root", s.root),
+                )
+            }
+        }
+    }
+
+    add(
+        "shortcuts.save",
+        "shortcuts",
+        "Add or change a launcher icon",
+        "Puts a command on the launcher as its own icon, or edits one. Use this after installing something in a terminal (npm, bun, curl, brew, pnpm, …): pass the executable as `command`. Omit `id` to add a new icon; pass one from shortcuts.list to change it.",
+        objectSchema(
+            JSONObject()
+                .put("id", stringProperty("Shortcut id to change. Omit to add a new one."))
+                .put("name", stringProperty("Name shown under the icon."))
+                .put("command", stringProperty("Shell command to run, e.g. `bun` or `'/opt/app/run'`."))
+                .put("window", booleanProperty("Run in a window with a display (a GUI program) instead of a terminal.", false))
+                .put("root", booleanProperty("Run as root inside the container.", false))
+                .put("icon", stringProperty("Icon key.", listOf("terminal", "code", "globe", "monitor", "folder", "spark"), default = "terminal"))
+                .put("packages", stringProperty("JSON array of Debian packages the command needs, e.g. [\"git\"]."))
+                .put("storage", booleanProperty("Mount the phone's shared storage at /home/user/Phone.", false))
+                .put("startFolder", stringProperty("Guest folder to start in; empty is the home folder."))
+                .put("description", stringProperty("Text shown under the name.")),
+            required = listOf("name", "command"),
+        ),
+    ) { args, _ ->
+        val id = args.optionalString("id")
+        val existing = id?.let { wanted -> container.shortcuts.shortcuts.value.firstOrNull { it.id == wanted } }
+        if (id != null && existing == null) throw IllegalArgumentException("No shortcut '$id'; call shortcuts.list")
+        val name = args.optionalString("name") ?: existing?.name ?: throw IllegalArgumentException("name is required")
+        val command = args.optionalString("command") ?: existing?.command ?: throw IllegalArgumentException("command is required")
+        val packages = args.optString("packages").takeIf { it.isNotBlank() }
+            ?.let { text -> JSONArray(text).let { array -> (0 until array.length()).map { array.getString(it) } } }
+            ?: existing?.packages ?: emptyList()
+        val shortcut = Shortcut(
+            id = existing?.id.orEmpty(),
+            name = name,
+            command = command,
+            window = if (args.has("window")) args.optBoolean("window") else existing?.window ?: false,
+            root = if (args.has("root")) args.optBoolean("root") else existing?.root ?: false,
+            icon = args.optionalString("icon") ?: existing?.icon ?: "terminal",
+            packages = packages,
+            storage = if (args.has("storage")) args.optBoolean("storage") else existing?.storage ?: false,
+            startFolder = args.optionalString("startFolder") ?: existing?.startFolder.orEmpty(),
+            description = args.optionalString("description") ?: existing?.description.orEmpty(),
+        )
+        val saved = if (shortcut.id.isNotEmpty()) shortcut
+        else shortcut.copy(id = Shortcut.newId(name, container.shortcuts.shortcuts.value.map { it.id }))
+        container.shortcuts.save(saved)
+        JSONObject().put("ok", true).put("id", saved.id).put("shortcut", shortcutJson(saved))
+    }
+
+    add(
+        "shortcuts.delete",
+        "shortcuts",
+        "Remove a launcher icon",
+        "Removes a shortcut the user added. Built-in app entries are not shortcuts; use apps.list.",
+        objectSchema(
+            JSONObject().put("id", stringProperty("The shortcut id from shortcuts.list.")),
+            required = listOf("id"),
+        ),
+    ) { args, _ ->
+        val id = args.requireString("id")
+        if (container.shortcuts.shortcuts.value.none { it.id == id }) {
+            throw IllegalArgumentException("No shortcut '$id'; call shortcuts.list")
+        }
+        container.shortcuts.delete(id)
+        JSONObject().put("ok", true)
+    }
+
+    add(
+        "shortcuts.run",
+        "shortcuts",
+        "Run a shortcut",
+        "Starts one of the user's shortcuts exactly as its icon does.",
+        objectSchema(
+            JSONObject().put("id", stringProperty("The shortcut id from shortcuts.list.")),
+            required = listOf("id"),
+        ),
+    ) { args, _ ->
+        val id = args.requireString("id")
+        val shortcut = container.shortcuts.shortcuts.value.firstOrNull { it.id == id }
+            ?: throw IllegalArgumentException("No shortcut '$id'; call shortcuts.list")
+        val manifest = shortcut.toManifest(container.diagnostics.dir)
+        bridge.launch(bridge.applyOverrides(manifest))
+    }
+}
+
+private fun shortcutJson(s: Shortcut): JSONObject = JSONObject()
+    .put("id", s.id)
+    .put("name", s.name)
+    .put("description", s.description)
+    .put("command", s.command)
+    .put("window", s.window)
+    .put("root", s.root)
+    .put("icon", s.icon)
+    .put("packages", JSONArray(s.packages))
+    .put("storage", s.storage)
+    .put("startFolder", s.startFolder)
+
+private fun permissionsJson(p: Permissions): JSONObject = JSONObject()
+    .put("network", p.network)
+    .put("display", p.display)
+    .put("audio", p.audio)
+    .put("microphone", p.microphone)
+    .put("root", p.root)
+    .put("usb", p.usb)
+    .put("drives", p.drives)
+    .put("adb", p.adb)
+    .put(
+        "filesystem",
+        JSONArray().also { out ->
+            p.filesystem.forEach { g ->
+                out.put(JSONObject().put("path", g.path).put("mountAt", g.mountAt).put("readOnly", g.readOnly))
+            }
+        },
+    )
+    .put("devices", JSONArray(p.devices))
+
+private fun settingNamespace(value: String): String =
+    value.takeIf { it in setOf("system", "secure", "global") }
+        ?: throw IllegalArgumentException("namespace must be system, secure or global")
+
+/** Resolves [path] and refuses anything outside the folders agents may touch. */
+private fun allowedFile(bridge: AgentBridge, path: String): File {
+    val file = File(path)
+    if (!file.isAbsolute) throw IllegalArgumentException("Path must be absolute: $path")
+    val canonical = runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
+    val roots = listOf(
+        "/sdcard",
+        "/storage/emulated/0",
+        "/storage/self/primary",
+        bridge.container.diagnostics.dir.path,
+    ).map { runCatching { File(it).canonicalPath }.getOrDefault(it) }
+    val allowed = roots.any { root -> canonical.path == root || canonical.path.startsWith("$root/") }
+    if (!allowed) throw IllegalArgumentException("Outside shared storage: $path")
+    return canonical
+}
+
+private const val CHANNEL = "agent"
+private val NOTIFICATION_ID = java.util.concurrent.atomic.AtomicInteger(4100)

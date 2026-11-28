@@ -20,9 +20,18 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
@@ -69,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.daryan.tessera.ui.labs.LabsScreen
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.chrisbanes.haze.blur.materials.HazeMaterials
 import dev.chrisbanes.haze.hazeSource
@@ -81,7 +91,10 @@ import com.daryan.tessera.store.CatalogState
 import com.daryan.tessera.store.StoreApp
 import com.daryan.tessera.store.StoreSource
 import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.files.FileBrowser
+import com.daryan.tessera.files.shellQuote
 import com.daryan.tessera.Shortcut
+import com.daryan.tessera.startingIn
 import com.daryan.tessera.store.SystemApps
 import kotlinx.coroutines.launch
 
@@ -93,6 +106,7 @@ enum class Destination(val label: String, val title: String, val icon: ImageVect
     Files("Files", "Files", LauncherIcons.Folder),
     Store("Store", "Store", LauncherIcons.Store),
     Sessions("Sessions", "Sessions", LauncherIcons.Terminal),
+    Labs("Labs", "Labs", LauncherIcons.Lab),
     Setup("Setup", "Setup", Icons.Rounded.Settings),
 }
 
@@ -105,6 +119,7 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         return
     }
     val status by vm.status.collectAsStateWithLifecycle()
+    val privilege by vm.privilege.collectAsStateWithLifecycle()
     val mode by vm.mode.collectAsStateWithLifecycle()
     val customTabs by vm.tabStore.tabs.collectAsStateWithLifecycle()
     val sessions by vm.sessions.sessions.collectAsStateWithLifecycle()
@@ -115,6 +130,8 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     // Apps installed from a terminal while the launcher was away show up when it's back.
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
         vm.scanSystemApps()
+        // Returning from Shizuku's installer or start screen should update the Setup card.
+        vm.refreshPrivilege()
         // At most once a day, however often the launcher comes back.
         vm.updates.check()
     }
@@ -131,6 +148,12 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val gpuDriver by vm.gpuDriver.collectAsStateWithLifecycle()
     val appearance by vm.appearance.collectAsStateWithLifecycle()
     val diagnosticsEnabled by vm.diagnosticsEnabled.collectAsStateWithLifecycle()
+    val readiness by vm.readiness.collectAsStateWithLifecycle()
+    val diagnosticsStatus by vm.diagnosticsStatus.collectAsStateWithLifecycle()
+    val agents by vm.agents.collectAsStateWithLifecycle()
+    val linuxUpdate by vm.linuxUpdate.collectAsStateWithLifecycle()
+    val agentApproval by vm.agentApproval.collectAsStateWithLifecycle()
+    val agentPermissionRevision by vm.agentPermissionRevision.collectAsStateWithLifecycle()
     val gpuApps by vm.gpuApps.collectAsStateWithLifecycle()
     // Phones that have the GPU driver (see LauncherViewModel.gpuFor).
     val gpuGraphics = remember(gpuDriver) { vm.gpuAvailable() }
@@ -156,11 +179,17 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     /** The Sessions title bar's Logs, opened on the newest session. */
     var showLogs by remember { mutableStateOf(false) }
     var uninstallApp by remember { mutableStateOf<PermissionManifest?>(null) }
+    /** An apt install waiting for the user's yes: it changes the Linux system. */
+    var confirmInstall by remember { mutableStateOf<PermissionManifest?>(null) }
     var editingShortcut by remember { mutableStateOf<Shortcut?>(null) }
+    /** A tile whose agent isn't installed: offer Setup's install, never a download here. */
+    var missingAgent by remember { mutableStateOf<com.daryan.tessera.agent.AgentSpec?>(null) }
+    val newPrograms by vm.newPrograms.collectAsStateWithLifecycle()
     var graphicsApp by remember { mutableStateOf<PermissionManifest?>(null) }
     var execApp by remember { mutableStateOf<PermissionManifest?>(null) }
     var showTrackpad by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showAgentPermissions by remember { mutableStateOf(false) }
     val filesUi = remember { FilesUi() }
     /** The Apps tab's search: a pill in its bar, opening to full-screen results. */
     val appSearch = rememberSearchBarState()
@@ -175,10 +204,18 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val installedPackages by vm.installedPackages.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val launchApp: (PermissionManifest) -> Unit = { app ->
-        vm.launch(app) { started ->
+        val agent = vm.agentFor(app)
+        val agentState = agent?.let { spec -> vm.agents.value.firstOrNull { it.id == spec.id } }
+        if (agent != null && agentState?.installed == false) {
+            // Never install from a tile: say what's missing and point at Setup's one action.
             openApp = null
-            destination = Destination.Sessions
-            if (started.terminal != null) TerminalActivity.open(context, started.session.id)
+            missingAgent = agent
+        } else {
+            vm.launch(app) { started ->
+                openApp = null
+                destination = Destination.Sessions
+                if (started.terminal != null) TerminalActivity.open(context, started.session.id)
+            }
         }
     }
     // Apps granted shared-storage folders need Android's storage permission first. Launch
@@ -222,6 +259,12 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         }
     }
 
+    // A terminal app waiting for the folder to start in; the Files tab chooses it, with the
+    // folder actions it already has (new folder, rename, bookmarks).
+    var pickingFor by remember { mutableStateOf<PermissionManifest?>(null) }
+    // Leaving the Files tab gives up a folder choice made for a launch.
+    LaunchedEffect(destination) { if (destination != Destination.Files) pickingFor = null }
+
 
     // An X11 window's Permissions tile asks for an app's sheet.
     val requestedApp by vm.showAppRequests.collectAsStateWithLifecycle()
@@ -234,6 +277,8 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     // The store loads (or refreshes its week-old cache) when first opened.
     LaunchedEffect(destination, status) {
         if (destination == Destination.Store && status != null) vm.openStore()
+        // Setup is where diagnostics run: opening it writes the snapshot the audit asks for.
+        if (destination == Destination.Setup && status != null) vm.onSetupOpened()
     }
 
     val snackbar = remember { SnackbarHostState() }
@@ -270,6 +315,47 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         vm.terminalIn(dir, vm.files.root) { started ->
             if (started.terminal != null) TerminalActivity.open(context, started.session.id)
         }
+    }
+    // A folder from the Files tab, waiting for the app to run in it.
+    var folderOpenFor by remember { mutableStateOf<String?>(null) }
+    folderOpenFor?.let { folder ->
+        // Android's storage is the same folder as /home/user/Phone inside, and mounting it follows.
+        val guest = Shortcut.guestFolder(folder) ?: folder
+        val terminals = apps.filter { !it.gui }
+        AlertDialog(
+            onDismissRequest = { folderOpenFor = null },
+            title = { Text("Open this folder in") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        guest,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    terminals.forEach { app ->
+                        Row(
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    folderOpenFor = null
+                                    messageScope.launch {
+                                        if (!app.permissions.root) vm.files.handOver(guest)
+                                        startApp(app.startingIn(guest))
+                                    }
+                                }
+                                .padding(vertical = 12.dp, horizontal = 4.dp),
+                        ) {
+                            AppGlyph(app, 24.dp, MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Text(app.name, maxLines = 1)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { folderOpenFor = null }) { Text("Cancel") } },
+        )
     }
 
     // An app's icon on the phone's home screen asks for it to start, once Linux is checked.
@@ -348,6 +434,7 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                         }
                     },
                     settings = closing { showSettings = true },
+                    agentPermissions = closing { showAgentPermissions = true },
                     about = closing { showAbout = true },
                 ),
             )
@@ -369,7 +456,16 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                         onMenu = { scope.launch { drawerState.open() } },
                         onMessage = filesMessage,
                         onTerminalHere = terminalHere,
+                        onOpenWith = { folderOpenFor = it },
                         realRoot = mode != BackendMode.PROOT,
+                        onAddToApps = { entry ->
+                            editingShortcut = Shortcut(
+                                id = "",
+                                name = entry.name,
+                                command = shellQuote(entry.path),
+                                description = entry.path,
+                            )
+                        },
                     )
                     AnimatedVisibility(
                         visible = queue.any { it.active },
@@ -391,6 +487,8 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                             Destination.Store -> ((if (storeSource == StoreSource.FLATHUB) flathubCatalog else catalog) as? CatalogState.Ready)
                                 ?.let { "${it.apps.size} apps from ${storeSource.label}" } ?: "Apps from ${storeSource.label}"
                             Destination.Sessions -> if (running == 0) "Nothing running" else "$running running"
+                            Destination.Labs -> privilege?.backend?.let { "The phone's switches, through $it" }
+                                ?: "Needs Shizuku or root"
                             Destination.Setup -> blocker ?: "Ready to launch apps"
                         },
                     )
@@ -558,7 +656,26 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                         )
                     },
                 )
-                Destination.Files -> FilesScreen(vm.files, filesUi, padding, onMessage = filesMessage)
+                Destination.Files -> FilesScreen(
+                    vm.files, filesUi, padding,
+                    onMessage = filesMessage,
+                    onOpenWith = { folderOpenFor = it },
+                    pickFor = pickingFor?.name,
+                    onPickFolder = { dir ->
+                        val app = pickingFor
+                        if (app != null && dir != FileBrowser.PLACES) {
+                            pickingFor = null
+                            // Android's storage is /home/user/Phone inside; mounting it follows.
+                            val guest = Shortcut.guestFolder(dir) ?: dir
+                            scope.launch {
+                                // A folder Files made as root belongs to root; a non-root app can't write there.
+                                if (!app.permissions.root) vm.files.handOver(guest)
+                                startApp(app.startingIn(guest))
+                            }
+                        }
+                    },
+                    onCancelPick = { pickingFor = null },
+                )
                 Destination.Store -> StoreScreen(
                     source = storeSource,
                     onSource = vm::setStoreSource,
@@ -598,6 +715,12 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     missingFor = vm::missingFor,
                     onInstallMissing = installMissing,
                 )
+                Destination.Labs -> LabsScreen(
+                    padding = padding,
+                    privilege = privilege,
+                    onGrantShizuku = vm::allowShizuku,
+                    onOpenSetup = { destination = Destination.Setup },
+                )
                 Destination.Setup -> SetupScreen(
                     status = status,
                     mode = mode,
@@ -610,6 +733,9 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     onLiftPhantomLimit = vm::liftPhantomLimit,
                     removingLinux = removingLinux,
                     onRemoveLinux = vm::removeChrootLinux,
+                    linuxUpdate = linuxUpdate,
+                    onCheckLinuxUpdate = vm::checkLinuxUpdates,
+                    onUpdateLinux = vm::updateLinux,
                     diagnosticsEnabled = diagnosticsEnabled,
                     onDiagnostics = vm::setDiagnosticsEnabled,
                     onCopyDiagnostics = {
@@ -621,6 +747,14 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                         }
                     },
                     onShowIntro = { vm.setIntroSeen(false) },
+                    readiness = readiness,
+                    diagnosticsStatus = diagnosticsStatus,
+                    onRefreshDiagnostics = { scope.launch { vm.refreshDiagnostics() } },
+                    agents = agents,
+                    onInstallAgent = vm::installAgent,
+                    onConnectAgent = vm::connectAgent,
+                    onRefreshAgents = vm::refreshAgents,
+                    onAgentPermissions = { showAgentPermissions = true },
                     backup = backupProgress,
                     onBackup = {
                         val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date())
@@ -635,6 +769,8 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                         installTools = vm::installContainerTools,
                     ),
                     containerBusy = containerBusy,
+                    privilege = privilege,
+                    onAllowShizuku = vm::allowShizuku,
                 )
             }
         }
@@ -690,6 +826,27 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
             onClose = { showSettings = false },
         )
     } }
+
+    AnimatedVisibility(
+        visible = showAgentPermissions,
+        enter = slideInVertically(motion.defaultSpatialSpec()) { it } + fadeIn(motion.defaultEffectsSpec()),
+        exit = slideOutVertically(motion.fastSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec()),
+    ) { PageShown {
+        AgentPermissionsScreen(
+            tools = vm.agentTools(),
+            permissions = vm.agentPermissions,
+            revision = agentPermissionRevision,
+            onAccess = vm::setAgentToolAccess,
+            onAllowAll = vm::setAgentAllowAll,
+            onClearSession = vm::clearAgentSessionGrants,
+            onReset = vm::resetAgentPermissions,
+            onClose = { showAgentPermissions = false },
+        )
+    } }
+
+    agentApproval?.let { request ->
+        AgentApprovalDialog(request = request, onAnswer = vm::answerAgentApproval)
+    }
 
     openStoreApp?.let { app ->
         // The launcher entry for this package (or Flathub app), once it's been installed from here or bundled.
@@ -771,8 +928,66 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         )
     }
 
+    confirmInstall?.let { app ->
+        AlertDialog(
+            onDismissRequest = { confirmInstall = null },
+            title = { Text("Install ${app.name}?") },
+            text = {
+                Text(
+                    "This runs apt inside Linux and changes your Linux system: " +
+                        app.packages.joinToString() + ". It downloads from the internet, and you can follow it under Installs.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmInstall = null
+                    if (vm.install(app)) {
+                        openApp = null
+                        scope.launch { snackbar.showSnackbar("${app.name} added to installs") }
+                    }
+                }) { Text("Install") }
+            },
+            dismissButton = { TextButton(onClick = { confirmInstall = null }) { Text("Cancel") } },
+        )
+    }
+
+    missingAgent?.let { agent ->
+        AlertDialog(
+            onDismissRequest = { missingAgent = null },
+            title = { Text("${agent.name} isn't installed") },
+            text = {
+                Text(
+                    "Tessera only launches agents that are already installed. Install ${agent.name} once from " +
+                        "Setup → Coding agents; its installer output and any failure stay visible there.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    missingAgent = null
+                    destination = Destination.Setup
+                    vm.installAgent(agent.id)
+                }) { Text("Install from Setup") }
+            },
+            dismissButton = { TextButton(onClick = { missingAgent = null }) { Text("Not now") } },
+        )
+    }
+
     editingShortcut?.let { s ->
-        ShortcutDialog(s, onDismiss = { editingShortcut = null }, onSave = { vm.saveShortcut(it); editingShortcut = null })
+        ShortcutDialog(
+            s,
+            browser = vm.files,
+            onDismiss = { editingShortcut = null },
+            onSave = { vm.saveShortcut(it); editingShortcut = null },
+            loadPrograms = { vm.programs() },
+        )
+    }
+
+    if (newPrograms.isNotEmpty()) {
+        NewProgramsDialog(
+            programs = newPrograms,
+            onAdd = { vm.addPrograms(it) },
+            onDismiss = { vm.dismissNewPrograms() },
+        )
     }
 
     missingPrompt?.let { prompt ->
@@ -1019,12 +1234,12 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     vm.sessions.showWindow(runningDesktop.session.id)
                 } else startApp(app)
             },
-            onInstall = {
-                if (vm.install(app)) {
-                    openApp = null
-                    scope.launch { snackbar.showSnackbar("${app.name} added to installs") }
-                }
-            },
+            onLaunchIn = if (!app.gui) ({
+                pickingFor = app
+                openApp = null
+                destination = Destination.Files
+            }) else null,
+            onInstall = { confirmInstall = app },
             // Only if it's still this app's sheet that's open.
             onDismiss = { if (openApp?.id == app.id) openApp = null },
             permissionsChanged = app.id in permissionOverrides,

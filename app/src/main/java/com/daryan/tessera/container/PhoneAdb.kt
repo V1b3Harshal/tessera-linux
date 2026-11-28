@@ -3,8 +3,8 @@
 
 package com.daryan.tessera.container
 
+import android.content.Context
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 /**
  * adb on this phone for apps with [Permissions.adb]: root turns on adbd's TCP port, reachable
@@ -28,11 +28,11 @@ object PhoneAdb {
     }
 
     /**
-     * Turns on adbd's TCP port through [su], unless it's on already, and writes [WRAPPER] into
-     * [rootfs] ([asRoot]: the chroot system, root's files). Restarting adbd drops a PC's USB
-     * connection for a moment; once on, it stays on until the phone restarts.
+     * Turns on adbd's TCP port through su (or Shizuku when it is root), unless it's on already,
+     * and writes [WRAPPER] into [rootfs] ([asRoot]: the chroot system, root's files). Restarting
+     * adbd drops a PC's USB connection for a moment; once on, it stays on until the phone restarts.
      */
-    fun enable(su: String, rootfs: File, asRoot: Boolean): Result {
+    suspend fun enable(context: Context, su: String?, rootfs: File, asRoot: Boolean): Result {
         if (!asRoot) runCatching {
             File(rootfs, WRAPPER.removePrefix("/")).apply {
                 parentFile?.mkdirs()
@@ -49,14 +49,15 @@ object PhoneAdb {
             }
             append(ENABLE_SCRIPT)
         }
-        val (status, out) = runSu(su, script) ?: return Result.Failed("root was refused")
-        return when (status) {
-            0 -> out.lines().firstOrNull { it.startsWith("port=") }?.removePrefix("port=")?.trim()?.toIntOrNull()
+        val exec = Privilege.exec(context, su, script, 30_000) ?: return Result.Failed("root was refused")
+        val output = exec.out + exec.err
+        return when (exec.code) {
+            0 -> output.lines().firstOrNull { it.startsWith("port=") }?.removePrefix("port=")?.trim()?.toIntOrNull()
                 ?.let { Result.Ready("127.0.0.1:$it") } ?: Result.Failed("adbd didn't say where it listens")
             3 -> Result.Failed("USB debugging is off; turn it on in Developer options")
             4 -> Result.Failed("couldn't keep adb's port to this phone (iptables), so it stayed off")
             5 -> Result.Failed("adbd didn't start listening")
-            else -> Result.Failed(out.trim().lines().lastOrNull().orEmpty().ifEmpty { "setup failed ($status)" })
+            else -> Result.Failed(output.trim().lines().lastOrNull().orEmpty().ifEmpty { "setup failed (${exec.code})" })
         }
     }
 
@@ -100,15 +101,4 @@ object PhoneAdb {
         fi
         exec /usr/bin/adb "${'$'}@"
     """.trimIndent()
-
-    /** [script]'s exit status and output, run through [su] from stdin; null when su failed. */
-    private fun runSu(su: String, script: String): Pair<Int, String>? = runCatching {
-        val p = ProcessBuilder(su).redirectErrorStream(true).start()
-        p.outputStream.bufferedWriter().use { it.write(script); it.write("\n") }
-        val out = p.inputStream.bufferedReader().readText()
-        if (!p.waitFor(20, TimeUnit.SECONDS)) {
-            p.destroy()
-            null
-        } else p.exitValue() to out
-    }.getOrNull()
 }

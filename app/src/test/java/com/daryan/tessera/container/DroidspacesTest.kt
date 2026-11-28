@@ -68,6 +68,7 @@ class DroidspacesTest {
             listOf(
                 DroidspacesBind("/app/cache/sessions", "/mnt/tessera/sessions"),
                 DroidspacesBind("/app/files/droidspaces", "/mnt/tessera/bin", readOnly = true),
+                DroidspacesBind("/app/files/agent", "/run/tessera"),
             ),
             bridge,
         )
@@ -97,7 +98,7 @@ class DroidspacesTest {
         assertEquals(once, DroidspacesConfig.withBinds(once, bridge))
         val moved = bridge.map { it.copy(src = "/new" + it.src) }
         val binds = DroidspacesConfig.parse("web", DroidspacesConfig.withBinds(once, moved)).binds
-        assertEquals(3, binds.size)
+        assertEquals(4, binds.size)
         assertTrue(binds.none { it.src.startsWith("/app/") })
     }
 
@@ -145,7 +146,7 @@ class DroidspacesTest {
         name=debian
         rootfs_path=/data/local/Droidspaces/Containers/debian/rootfs.img
         enable_android_storage=1
-        bind_mounts=/app/cache/sessions:/mnt/tessera/sessions,/app/files/droidspaces:/mnt/tessera/bin:ro
+        bind_mounts=/app/cache/sessions:/mnt/tessera/sessions,/app/files/droidspaces:/mnt/tessera/bin:ro,/app/files/agent:/run/tessera
         @@TESSERA Ubuntu-24
         @@PID NONE
         name=Ubuntu-24

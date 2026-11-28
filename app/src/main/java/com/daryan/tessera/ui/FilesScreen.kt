@@ -197,8 +197,12 @@ fun FilesTopBar(
     onMenu: () -> Unit,
     onMessage: (String) -> Unit,
     onTerminalHere: (String) -> Unit,
+    /** Opens a sheet of the installed terminal apps to run in a folder. */
+    onOpenWith: (String) -> Unit,
     /** Whether the engine can run as real root (chroot mode); PRoot's root is make-believe. */
     realRoot: Boolean,
+    /** Puts an executable file on the launcher as a shortcut. */
+    onAddToApps: (FileEntry) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -251,6 +255,9 @@ fun FilesTopBar(
                             if (one != null) {
                                 MenuItem("Rename", Icons.Rounded.Edit) { more = false; ui.dialog = FilesDialog.Rename(one) }
                                 MenuItem("Properties", Icons.Rounded.Info) { more = false; ui.dialog = FilesDialog.Properties(one) }
+                                if (one.executable) {
+                                    MenuItem("Add to Apps", LauncherIcons.Apps) { more = false; onAddToApps(one) }
+                                }
                             }
                             if (selected.any { !it.isDir }) {
                                 MenuItem("Share", Icons.Rounded.Share) {
@@ -272,6 +279,7 @@ fun FilesTopBar(
                             }
                             if (one?.isDir == true) {
                                 MenuItem("Open terminal here", LauncherIcons.Terminal) { more = false; onTerminalHere(one.path) }
+                                MenuItem("Open with…", LauncherIcons.Apps) { more = false; onOpenWith(one.path) }
                             }
                         }
                     }
@@ -372,6 +380,7 @@ fun FilesTopBar(
                                     onMessage(if (marked) "Bookmark removed" else "Added to Places")
                                 }
                                 MenuItem("Open terminal here", LauncherIcons.Terminal) { more = false; onTerminalHere(b.dir) }
+                                MenuItem("Open with…", LauncherIcons.Apps) { more = false; onOpenWith(b.dir) }
                                 MenuItem("Copy path", LauncherIcons.Link) { more = false; copyText(context, b.dir); onMessage("Path copied") }
                             }
                             MenuItem("Go to folder…", LauncherIcons.Folder) { more = false; ui.dialog = FilesDialog.GoTo }
@@ -409,6 +418,11 @@ fun FilesScreen(
     ui: FilesUi,
     padding: PaddingValues,
     onMessage: (String) -> Unit,
+    onOpenWith: (String) -> Unit,
+    /** When set, the tab is choosing the folder to start [pickFor] in. */
+    pickFor: String? = null,
+    onPickFolder: (String) -> Unit = {},
+    onCancelPick: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -457,6 +471,11 @@ fun FilesScreen(
 
     val motion = MaterialTheme.motionScheme
     Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+        pickFor?.let { app ->
+            // A folder picked in the list (one selected) wins over the one being browsed.
+            val pickDir = b.selected().singleOrNull()?.takeIf { it.isDir }?.path ?: b.dir
+            PickFolderBar(app, pickDir, { onPickFolder(pickDir) }, onCancelPick)
+        }
         AnimatedVisibility(
             visible = b.dir != FileBrowser.PLACES,
             enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
@@ -561,6 +580,30 @@ fun FilesScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/** While the Files tab is choosing a folder to start an app in: what it will start, and where. */
+@Composable
+private fun PickFolderBar(app: String, dir: String, onUse: () -> Unit, onCancel: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Start $app in", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (dir == FileBrowser.PLACES) "Open a folder first" else prettyPath(dir),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(onClick = onCancel) { Text("Cancel") }
+            FilledTonalButton(onClick = onUse, enabled = dir != FileBrowser.PLACES) { Text("Use this folder") }
         }
     }
 }

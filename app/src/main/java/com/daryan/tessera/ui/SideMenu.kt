@@ -55,6 +55,8 @@ class MenuActions(
     val trackpad: () -> Unit,
     val copyDiagnostics: () -> Unit,
     val settings: () -> Unit,
+    /** What agents may change without asking, and what they may not. */
+    val agentPermissions: () -> Unit,
     val about: () -> Unit,
     /** Opens the newer version's page; only shown with [MenuStatus.update]. */
     val update: () -> Unit,
@@ -92,6 +94,12 @@ fun SideMenu(status: MenuStatus, actions: MenuActions) {
             )
 
             Divider()
+            Item(
+                "Agent permissions",
+                "Which tools may change the phone without asking",
+                LauncherIcons.Shield,
+                onClick = actions.agentPermissions,
+            )
             Item("Settings", "Look, display, touch, store, system files", Icons.Rounded.Settings, onClick = actions.settings)
             Item("Copy diagnostics", "For reporting a problem: paste it where you ask for help", LauncherIcons.TextFile, onClick = actions.copyDiagnostics)
             Item("About", "Version, creator and licenses", Icons.Rounded.Info, onClick = actions.about)

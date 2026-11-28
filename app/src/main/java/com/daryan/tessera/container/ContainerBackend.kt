@@ -107,6 +107,11 @@ data class ContainerPaths(
     fun sessionShm(session: Session) = File(cacheDir, "sessions/${session.id}/shm")
     /** Stand-ins for a PRoot session's bridged USB devices, bound at /dev/bus/usb ([UsbBridge]). */
     fun sessionUsb(session: Session) = File(cacheDir, "sessions/${session.id}/usb")
+    /**
+     * The agent bridge ([com.daryan.tessera.agent.AgentBridge]): its socket and the harness
+     * helper, bound into every container at [AGENT_GUEST].
+     */
+    val agentDir get() = File(filesDir, "agent")
     /** Stand-ins for /proc files Android hides from apps; see [FakeProc]. */
     val fakeProcDir get() = File(filesDir, "proc")
 
@@ -118,8 +123,10 @@ data class ContainerPaths(
     )
 
     companion object {
+        /** Where [agentDir] appears inside every container. */
+        const val AGENT_GUEST = "/run/tessera"
         // Debian's default PATH, including the games directories.
-        const val GUEST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/games:/usr/games"
+        const val GUEST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/games:/usr/games:/run/tessera"
         /** Written last by [RootfsInstaller]; a rootfs without it is incomplete. */
         const val INSTALLED_MARKER = ".launcher-installed"
     }

@@ -26,6 +26,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleLaunch(intent)
@@ -56,6 +66,10 @@ class MainActivity : ComponentActivity() {
     }.getOrDefault(emptyList())
 
     companion object {
+        /** Whether the launcher is on screen, so an agent approval knows whether to notify. */
+        @Volatile
+        var resumed: Boolean = false
+
         /** The manifest's alias that puts Tessera in Android's "Open with" and "Share" menus. */
         const val OPEN_IN_LINUX = "com.daryan.tessera.OpenInLinux"
 

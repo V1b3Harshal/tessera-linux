@@ -102,10 +102,24 @@ class Diagnostics(
         }
     }
 
-    /** The phone's setup, for whoever reads it next. */
-    fun writeState(state: String) = runCatching {
+    /** The structured snapshot `tessera.state` returns, and the setup page shows. */
+    val stateFile: File get() = File(dir, STATE_JSON)
+
+    /** The phone's setup, for whoever reads it next; off means not written at all. */
+    fun writeState(state: String): Result<Unit> = runCatching {
+        if (!enabled()) error("Diagnostics are off in Setup")
         dir.mkdirs()
-        File(dir, "state.md").writeText(state)
+        File(dir, STATE_MD).writeText(state)
+    }
+
+    /**
+     * Writes the structured snapshot. Returns the precise reason instead of silently leaving an
+     * old or missing file, so Setup can show what failed.
+     */
+    fun writeSnapshot(json: String): Result<Unit> = runCatching {
+        if (!enabled()) error("Diagnostics are off in Setup")
+        dir.mkdirs()
+        stateFile.writeText(json)
     }
 
     fun clear() = runCatching { dir.deleteRecursively() }
@@ -175,6 +189,8 @@ class Diagnostics(
 
     private companion object {
         const val CONTEXT_NAME = "TESSERA.md"
+        const val STATE_JSON = "state.json"
+        const val STATE_MD = "state.md"
         const val KEEP_SESSIONS = 20
         const val REPORT_SESSIONS = 3
         const val REPORT_FAILURES = 5

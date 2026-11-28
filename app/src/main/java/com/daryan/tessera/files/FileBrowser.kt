@@ -67,7 +67,13 @@ class FileOperation(val title: String) {
 }
 
 /** Where the Files tab runs: the active engine, or why it can't. */
-data class FilesEngine(val key: String, val backend: ContainerBackend?, val blocker: String?)
+data class FilesEngine(
+    val key: String,
+    val backend: ContainerBackend?,
+    val blocker: String?,
+    /** Real root inside the container (chroot, Droidspaces), not PRoot's make-believe one. */
+    val realRoot: Boolean = false,
+)
 
 /** Everything that can open a file, for the Open with sheet. */
 data class OpenOptions(
@@ -153,7 +159,11 @@ class FileBrowser(
     /** Called whenever the engine or its readiness may have changed. */
     fun useEngine(e: FilesEngine) {
         if (engine == e) return
+        val before = engine
         engine = e
+        // With real root there's no reason to start boxed in as the app's user: making folders
+        // in /opt or /usr/local is the point. Only until the user turns it off once.
+        if (e.realRoot && before?.realRoot != true && !prefs.contains("root")) root = true
         scope.launch {
             shellLock.withLock { dropShell() }
             if (dir != PLACES) reload()
@@ -340,6 +350,22 @@ class FileBrowser(
         }
     }
 
+    /**
+     * Lists [path] without moving the browser, for a folder picker: Android's storage straight,
+     * anything else through the shell.
+     */
+    suspend fun listAt(path: String): List<FileEntry> =
+        (if (GuestFiles.onAndroid(path)) hostList(path) else null) ?: withShell { it.list(path) }
+
+    /**
+     * Makes [path] belong to the session user when the browsing shell is root, so an app started
+     * there without root can write in it. The folder itself, not what's already inside.
+     */
+    suspend fun handOver(path: String) {
+        if (!root) return
+        runCatching { withShell { it.ownLike(path, HOME) } }
+    }
+
     /** What the list shows: the folder, or the search, filtered and sorted. */
     fun visible(): List<FileEntry> = shown
 
@@ -466,13 +492,39 @@ class FileBrowser(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        e.message ?: "That didn't work"
+        val message = e.message ?: "That didn't work"
+        if (!root && engine?.realRoot == true && message.contains("Permission denied", ignoreCase = true)) {
+            "Permission denied. Turn on Browse as root (⋮) to change folders outside your home"
+        } else {
+            message
+        }
     } finally {
         reload()
     }
 
-    suspend fun newFolder(name: String) = change { it.mkdir(child(name)) }
-    suspend fun newFile(name: String) = change { it.newFile(child(name)) }
+    /**
+     * Every executable on the guest's PATH, in a shell of its own so a scan never waits behind a
+     * copy. Throws when the engine has no backend (Linux not installed, or not started yet).
+     */
+    suspend fun programs(engine: FilesEngine? = this.engine): List<Program> {
+        val e = engine ?: throw IOException("Linux isn't ready")
+        val backend = e.backend ?: throw IOException(e.blocker ?: "Linux isn't ready")
+        return GuestFiles.start(backend, paths, emptyList(), root = false, "programs").use { it.programs() }
+    }
+
+    suspend fun newFolder(name: String): String? {
+        val path = child(name)
+        val result = change { it.mkdir(path) }
+        if (result == null) ownHome(listOf(path))
+        return result
+    }
+
+    suspend fun newFile(name: String): String? {
+        val path = child(name)
+        val result = change { it.newFile(path) }
+        if (result == null) ownHome(listOf(path))
+        return result
+    }
     suspend fun rename(entry: FileEntry, name: String) = change { it.rename(entry.path, name) }
     suspend fun chmod(entry: FileEntry, mode: Int, recursive: Boolean) = change { it.chmod(entry.path, mode, recursive) }
     suspend fun usage(entry: FileEntry): Usage? = runCatching { withShell { it.usage(entry.path) } }.getOrNull()
@@ -517,6 +569,8 @@ class FileBrowser(
             } finally {
                 watcher.cancel()
             }
+            // Root copying into the user's home leaves the user owning what arrived.
+            ownHome(files, pairs.map { it.second })
             if (c.cut) clip = null
         }
     }
@@ -527,6 +581,7 @@ class FileBrowser(
         operation("Compressing ${describe(targets.size)}", onDone) { files ->
             val archive = freeName(name + format.extension, files.names(into))
             files.compress(targets.map { it.path }, child(archive, into), format)
+            ownHome(files, listOf(child(archive, into)))
         }
     }
 
@@ -534,7 +589,9 @@ class FileBrowser(
         val into = archive.path.substringBeforeLast('/').ifEmpty { "/" }
         val base = archive.name.replace(Regex("""(\.tar)?\.[A-Za-z0-9]+$"""), "").ifEmpty { "extracted" }
         operation("Extracting ${archive.name}", onDone) { files ->
-            files.extract(archive.path, child(freeName(base, files.names(into)), into))
+            val target = child(freeName(base, files.names(into)), into)
+            files.extract(archive.path, target)
+            ownHome(files, listOf(target))
         }
     }
 
@@ -553,6 +610,7 @@ class FileBrowser(
                         ?: throw IOException("Couldn't read $name")
                 }
                 files.import(tmp, child(name, into))
+                ownHome(files, listOf(child(name, into)))
                 operation?.progress = (i + 1f) / uris.size
             }
         }
@@ -734,6 +792,20 @@ class FileBrowser(
     // ---- Internals ----
 
     private fun child(name: String, parent: String = dir) = if (parent == "/") "/$name" else "$parent/$name"
+
+    /** Things made as root under the user's home belong to the user, as on a desktop. */
+    private suspend fun ownHome(paths: List<String>) {
+        if (!root) return
+        val inside = paths.filter { it == HOME || it.startsWith("$HOME/") }
+        if (inside.isEmpty()) return
+        runCatching { withShell { s -> inside.forEach { s.ownLikeDeep(it, HOME) } } }
+    }
+
+    /** As above, on an operation's own shell. */
+    private suspend fun ownHome(files: GuestFiles, paths: List<String>) {
+        if (!root) return
+        paths.filter { it == HOME || it.startsWith("$HOME/") }.forEach { runCatching { files.ownLikeDeep(it, HOME) } }
+    }
 
     private fun describe(n: Int) = if (n == 1) "1 item" else "$n items"
 

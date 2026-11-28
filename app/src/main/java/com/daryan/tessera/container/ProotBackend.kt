@@ -30,6 +30,7 @@ class ProotBackend(
 
     override fun buildLaunch(app: PermissionManifest, session: Session): LaunchSpec {
         val p = app.permissions
+        ensureGuestPath(paths.prootRootfs)
         val tmp = paths.sessionTmp(session)
         HostDns.refresh(File(paths.prootRootfs, "etc/resolv.conf"), dns())
         val argv = buildList {
@@ -42,7 +43,7 @@ class ProotBackend(
             // and programs like xterm refuse to run when dropping privileges fails.
             else appId?.let { (uid, gid) -> add("--change-id=$uid:$gid") }
             add("--rootfs=${paths.prootRootfs.invariantSeparatorsPath}")
-            add("--cwd=${if (p.root) "/root" else "/home/user"}")
+            add("--cwd=${app.cwd ?: if (p.root) "/root" else "/home/user"}")
             bind("/dev")
             bind("/proc")
             fakeProc.forEach { bind(File(paths.fakeProcDir, it).invariantSeparatorsPath, "/proc/$it") }
@@ -50,6 +51,8 @@ class ProotBackend(
             bind("/dev/urandom", "/dev/random")
             bind(tmp.invariantSeparatorsPath, "/tmp")
             bind(paths.sessionShm(session).invariantSeparatorsPath, "/dev/shm")
+            // The agent bridge: harnesses in the container reach Tessera through this socket.
+            bind(paths.agentDir.invariantSeparatorsPath, ContainerPaths.AGENT_GUEST)
             // proot has no read-only binds; FsGrant.readOnly is advisory here.
             p.filesystem.filter { exists(it.path) }.forEach { bind(it.path, it.mountAt) }
             if (session.usbFds.isEmpty()) {
@@ -124,6 +127,8 @@ class ProotBackend(
             bind("/dev/urandom", "/dev/random")
             bind(paths.sessionTmp(session).invariantSeparatorsPath, "/tmp")
             bind(paths.sessionShm(session).invariantSeparatorsPath, "/dev/shm")
+            // The agent bridge: harnesses in the container reach Tessera through this socket.
+            bind(paths.agentDir.invariantSeparatorsPath, ContainerPaths.AGENT_GUEST)
             // The same home (and so the same app data, ~/.var/app/<id>) as in the container.
             bind("$rootfs/home/user", "/home/user")
             for (f in listOf("passwd", "group", "hosts", "resolv.conf")) {
@@ -208,6 +213,8 @@ internal fun guestEnv(app: PermissionManifest, session: Session): Map<String, St
     put("HOME", if (p.root) "/root" else "/home/user")
     put("USER", if (p.root) "root" else "user")
     put("PATH", ContainerPaths.GUEST_PATH)
+    // Read by the chroot and Droidspaces entry scripts; PRoot gets it as --cwd.
+    app.cwd?.let { put("TESSERA_CWD", it) }
     // The GUI wrapper switches to the phone's language when the guest has its locale.
     put("LANG", "C.UTF-8")
     putAll(GuestLocale.env())
@@ -275,4 +282,48 @@ internal fun guestEnv(app: PermissionManifest, session: Session): Map<String, St
     if (session.flatpak) put("TESSERA_FLATPAK", "1")
     if (session.composite) put("TESSERA_COMPOSITE", "1")
     session.adb?.let { put(PhoneAdb.ENV, it) }
+}
+
+/**
+ * Login shells reset PATH from /etc/profile, dropping the folders installers (curl, npm, bun,
+ * brew, pnpm, cargo…) put their tools into. A drop-in puts them back, written every launch so an
+ * updated list reaches systems set up by an older build.
+ */
+internal fun ensureGuestPath(root: File) {
+    val dropIn = File(root, "etc/profile.d/00-tessera-path.sh")
+    runCatching {
+        dropIn.parentFile?.mkdirs()
+        dropIn.writeText(
+            """
+            for d in "${'$'}HOME/.local/bin" "${'$'}HOME/.opencode/bin" "${'$'}HOME/.bun/bin" "${'$'}HOME/.npm-global/bin" "${'$'}HOME/.cargo/bin" "${'$'}HOME/.local/share/pnpm" "${'$'}HOME/.deno/bin" "${'$'}HOME/go/bin" "${'$'}HOME/.linuxbrew/bin" /home/linuxbrew/.linuxbrew/bin /run/tessera; do
+              case ":${'$'}PATH:" in *":${'$'}d:"*) ;; *) PATH="${'$'}d:${'$'}PATH" ;; esac
+            done
+            export PATH
+            """.trimIndent() + "\n",
+        )
+    }
+    // A plain `tessera-mcp` for scripts and non-login shells, which don't read profile.d. It
+    // points at the bridge the app binds at /run/tessera; the app's own copy is never modified.
+    runCatching {
+        val shim = File(root, "usr/local/bin/tessera-mcp")
+        shim.parentFile?.mkdirs()
+        shim.writeText("#!/bin/sh\nexec python3 /run/tessera/tessera-mcp \"\$@\"\n")
+        shim.setExecutable(true, false)
+    }
+    // The agent bridge: harnesses inside find Tessera's tools at /run/tessera. Written every
+    // launch (300 bytes) so an update of this file reaches existing systems; the expensive part
+    // (installing harness configs) runs only when the app's revision changed.
+    runCatching {
+        val agent = File(root, "etc/profile.d/10-tessera-agent.sh")
+        agent.parentFile?.mkdirs()
+        agent.writeText(
+            """
+            if [ -x /run/tessera/tessera-mcp ] && command -v python3 >/dev/null 2>&1; then
+              if [ "$(cat /run/tessera/revision 2>/dev/null)" != "$(cat "${'$'}HOME/.tessera/revision" 2>/dev/null)" ] || [ ! -f "${'$'}HOME/.agents/skills/tessera/SKILL.md" ]; then
+                python3 /run/tessera/tessera-mcp install --quiet >/dev/null 2>&1 || true
+              fi
+            fi
+            """.trimIndent() + "\n",
+        )
+    }
 }

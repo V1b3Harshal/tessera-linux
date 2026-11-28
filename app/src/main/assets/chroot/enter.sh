@@ -34,6 +34,36 @@ mount --make-rprivate /
 
 [ -d "$R/usr" ] || { echo "rootfs not found at $R" >&2; exit 1; }
 
+# The shortcuts and installers (curl, npm, bun, brew, pnpm, cargo…) put tools under $HOME,
+# which Debian's login shells don't have on PATH: put them there for every session. Rewritten
+# each launch so systems set up by an older build get the current list.
+mkdir -p "$R/etc/profile.d"
+cat > "$R/etc/profile.d/00-tessera-path.sh" <<'TESSERA_PATH'
+for d in "$HOME/.local/bin" "$HOME/.opencode/bin" "$HOME/.bun/bin" "$HOME/.npm-global/bin" "$HOME/.cargo/bin" "$HOME/.local/share/pnpm" "$HOME/.deno/bin" "$HOME/go/bin" "$HOME/.linuxbrew/bin" /home/linuxbrew/.linuxbrew/bin /run/tessera; do
+  case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH" ;; esac
+done
+export PATH
+TESSERA_PATH
+
+# A plain `tessera-mcp` for scripts and non-login shells, which don't read profile.d. It points
+# at the bridge the app binds at /run/tessera; the app's own copy is never modified.
+mkdir -p "$R/usr/local/bin"
+cat > "$R/usr/local/bin/tessera-mcp" <<'TESSERA_MCP'
+#!/bin/sh
+exec python3 /run/tessera/tessera-mcp "$@"
+TESSERA_MCP
+chmod 755 "$R/usr/local/bin/tessera-mcp"
+
+# The agent bridge: harnesses inside find Tessera's tools at /run/tessera. Configs are written
+# once per revision, not on every shell, so login stays fast.
+cat > "$R/etc/profile.d/10-tessera-agent.sh" <<'TESSERA_AGENT'
+if [ -x /run/tessera/tessera-mcp ] && command -v python3 >/dev/null 2>&1; then
+  if [ "$(cat /run/tessera/revision 2>/dev/null)" != "$(cat "$HOME/.tessera/revision" 2>/dev/null)" ] || [ ! -f "$HOME/.agents/skills/tessera/SKILL.md" ]; then
+    python3 /run/tessera/tessera-mcp install --quiet >/dev/null 2>&1 || true
+  fi
+fi
+TESSERA_AGENT
+
 mount -t proc proc "$R/proc"
 mount -t sysfs -o ro sys "$R/sys"
 
@@ -134,8 +164,8 @@ SETSID=
 CTTY=
 [ -t 0 ] && CTTY=--ctty
 [ -x "$R/usr/bin/setsid" ] && SETSID="/usr/bin/setsid $CTTY --wait"
-# Start in $HOME; expanded by the guest shell, not this one.
-START='cd "$HOME" 2>/dev/null; exec '
+# Start in the app's folder when it has one, else $HOME; expanded by the guest shell, not this one.
+START='if [ -n "$TESSERA_CWD" ]; then cd "$TESSERA_CWD" 2>/dev/null || cd "$HOME" 2>/dev/null; else cd "$HOME" 2>/dev/null; fi; exec '
 
 if [ "$RUN_AS_ROOT" = 1 ]; then
   exec "$bb" chroot "$R" $SETSID /usr/bin/env -i "$@" /bin/sh -c "$START$CMD"

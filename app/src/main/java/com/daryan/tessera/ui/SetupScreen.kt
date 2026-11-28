@@ -6,8 +6,10 @@
 package com.daryan.tessera.ui
 
 import com.daryan.tessera.container.PhantomLimit
+import com.daryan.tessera.container.Privilege
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,10 +22,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Refresh
@@ -45,6 +50,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -60,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import java.io.File
 import com.daryan.tessera.BackendMode
 import com.daryan.tessera.container.Distro
 import com.daryan.tessera.container.HostStatus
@@ -81,10 +88,25 @@ fun SetupScreen(
     /** Whether chroot mode's Linux system is being deleted, and what deletes it. */
     removingLinux: Boolean,
     onRemoveLinux: (restoreLimit: Boolean) -> Unit,
+    /** Debian package updates: last check, and an upgrade under way. */
+    linuxUpdate: com.daryan.tessera.container.LinuxUpdateState = com.daryan.tessera.container.LinuxUpdateState(),
+    onCheckLinuxUpdate: () -> Unit = {},
+    onUpdateLinux: () -> Unit = {},
     diagnosticsEnabled: Boolean,
     onDiagnostics: (Boolean) -> Unit,
     /** Puts the notes and recent session logs on the clipboard, for any assistant. */
     onCopyDiagnostics: () -> Unit,
+    /** The last structured state snapshot, and how writing it went. */
+    readiness: com.daryan.tessera.container.ReadinessSnapshot? = null,
+    diagnosticsStatus: com.daryan.tessera.LauncherViewModel.DiagnosticsStatus = com.daryan.tessera.LauncherViewModel.DiagnosticsStatus(),
+    onRefreshDiagnostics: () -> Unit = {},
+    /** Coding agents: whether each is installed, connected, and the log of the last action. */
+    agents: List<com.daryan.tessera.agent.AgentInstallState> = emptyList(),
+    onInstallAgent: (String) -> Unit = {},
+    onConnectAgent: (String) -> Unit = {},
+    onRefreshAgents: () -> Unit = {},
+    /** Opens the tool-by-tool allow/ask/deny policy for agents. */
+    onAgentPermissions: () -> Unit = {},
     onShowIntro: () -> Unit,
     /** A backup or restore under way, and what starts one (#19). */
     backup: com.daryan.tessera.LauncherViewModel.BackupProgress? = null,
@@ -94,6 +116,9 @@ fun SetupScreen(
     droidspaces: DroidspacesActions? = null,
     /** What the picked Droidspaces container is being made to do ("Starting web"), while it does it. */
     containerBusy: String? = null,
+    /** su and Shizuku: what can run a command above the app's own identity. */
+    privilege: Privilege.Status? = null,
+    onAllowShizuku: () -> Unit = {},
 ) {
     LazyColumn(
         contentPadding = PaddingValues(
@@ -115,6 +140,176 @@ fun SetupScreen(
                         enabled = m == BackendMode.PROOT || status?.su != null,
                         shape = SegmentedButtonDefaults.itemShape(i, BackendMode.entries.size),
                     ) { Text(m.short, maxLines = 1) }
+                }
+            }
+        }
+
+        item {
+            val s = privilege
+            val context = LocalContext.current
+            val su = s?.su
+            val z = s?.shizuku
+            SetupItem(
+                state = when {
+                    su != null || z == Privilege.ShizukuState.Shell || z == Privilege.ShizukuState.Root -> ItemState.Done
+                    z == Privilege.ShizukuState.NeedsPermission -> ItemState.Warn
+                    else -> ItemState.Todo
+                },
+                title = "Root or Shizuku",
+                body = buildString {
+                    append("Root (su): ")
+                    append(su ?: "not found")
+                    append("\nShizuku: ")
+                    append(z?.label ?: "not checked")
+                    when {
+                        su != null -> append("\nRoot is used for entering Linux, adb and other root-only features.")
+                        z == Privilege.ShizukuState.Root -> append("\nShizuku runs as root; every root-only feature works.")
+                        z == Privilege.ShizukuState.Shell -> append("\nShizuku gives adb's identity; adb-only features work, root-only ones stay off.")
+                        z == Privilege.ShizukuState.NeedsPermission -> append("\nAllow Tessera in Shizuku to use it.")
+                        z == Privilege.ShizukuState.Stopped -> append("\nOpen it and start it: Wireless debugging on Android 11+, or root.")
+                        else -> append("\nInstall a manager to get adb's identity without root.")
+                    }
+                },
+            ) {
+                if (su == null) {
+                    Spacer(Modifier.height(8.dp))
+                    when (z) {
+                        Privilege.ShizukuState.Absent -> {
+                            FilledTonalButton(onClick = { Privilege.openInstall(context) }) {
+                                Text("Install Shizuku Next")
+                            }
+                            TextButton(onClick = { Privilege.openInstall(context, Privilege.OMNI_URL) }) {
+                                Text("OmniShizuku")
+                            }
+                        }
+                        Privilege.ShizukuState.Stopped -> FilledTonalButton(onClick = { Privilege.openApp(context) }) {
+                            Text("Start Shizuku")
+                        }
+                        Privilege.ShizukuState.NeedsPermission -> FilledTonalButton(onClick = onAllowShizuku) {
+                            Text("Allow in Shizuku")
+                        }
+                        Privilege.ShizukuState.Shell, Privilege.ShizukuState.Root -> TextButton(onClick = { Privilege.openApp(context) }) {
+                            Text("Shizuku settings")
+                        }
+                        null -> Unit
+                    }
+                }
+            }
+        }
+
+        item {
+            val context = LocalContext.current
+            val agent = (context.applicationContext as? com.daryan.tessera.LauncherApplication)
+                ?.container?.agent
+            var on by remember { mutableStateOf(com.daryan.tessera.agent.AgentBridge.enabled(context)) }
+            var editing by remember { mutableStateOf(false) }
+            SetupItem(
+                state = if (on) ItemState.Done else ItemState.Todo,
+                title = "Agents (MCP)",
+                body = buildString {
+                    append("Any harness in Linux (OpenCode, Claude Code, Hermes, Codex, or your own) ")
+                    append("gets Tessera's tools at /run/tessera/tessera-mcp: launch apps, read sessions ")
+                    append("and files, run shell as root or adb, and use Labs.")
+                    append("\n${agent?.registry?.size ?: 0} tools, revision ${agent?.registry?.revision() ?: "-"}.")
+                    append("\nYour rules live in /run/tessera/instructions.md, skill.md and config.json ")
+                    append("(~/.tessera links to them), editable here or from inside Linux.")
+                },
+            ) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(
+                        checked = on,
+                        onCheckedChange = {
+                            on = it
+                            com.daryan.tessera.agent.AgentBridge.setEnabled(context, it)
+                            if (it) agent?.start() else agent?.stop()
+                        },
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(if (on) "On" else "Off")
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onAgentPermissions) { Text("Permissions") }
+                    TextButton(onClick = { editing = true }) { Text("Agent rules") }
+                }
+            }
+            if (editing) {
+                AgentRulesDialog(context) { editing = false }
+            }
+        }
+
+        item {
+            val snapshot = readiness
+            val failed = snapshot?.checks?.count { it.state == com.daryan.tessera.container.CheckState.FAIL && !it.optional } ?: 0
+            SetupItem(
+                state = when {
+                    snapshot == null -> ItemState.Todo
+                    failed > 0 -> ItemState.Warn
+                    else -> ItemState.Done
+                },
+                title = "Readiness",
+                body = buildString {
+                    if (snapshot == null) {
+                        append("Not checked yet. Refresh diagnostics to check the bridge, Linux, network and agents.")
+                    } else {
+                        snapshot.checks.forEach { check ->
+                            val mark = when (check.state) {
+                                com.daryan.tessera.container.CheckState.OK -> "OK"
+                                com.daryan.tessera.container.CheckState.WARN -> "WARN"
+                                com.daryan.tessera.container.CheckState.FAIL -> "FAIL"
+                                com.daryan.tessera.container.CheckState.UNKNOWN -> "?"
+                            }
+                            append("[$mark] ${check.label}: ${check.detail}")
+                            if (check.optional) append(" (optional)")
+                            append("\n")
+                        }
+                    }
+                },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = onRefreshDiagnostics) {
+                            Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (diagnosticsStatus.writing) "Refreshing…" else "Refresh diagnostics")
+                        }
+                    }
+                    Text(
+                        when {
+                            diagnosticsStatus.writing -> "Writing the snapshot…"
+                            diagnosticsStatus.error != null -> "Couldn't write the snapshot: ${diagnosticsStatus.error}"
+                            diagnosticsStatus.at > 0 -> "Last snapshot: " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
+                                .format(java.util.Date(diagnosticsStatus.at))
+                            else -> "No snapshot written yet."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (diagnosticsStatus.error != null) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        item {
+            val installed = agents.count { it.installed == true }
+            SetupItem(
+                state = if (installed > 0) ItemState.Done else ItemState.Todo,
+                title = "Coding agents",
+                body = "Installed from here, then opened from their tile. Tessera never downloads anything " +
+                    "when you open a tile: a missing agent says so and points back to this page.",
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    agents.forEach { agent ->
+                        AgentSetupRow(agent, onInstallAgent, onConnectAgent)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = onRefreshAgents) { Text("Check agents") }
+                    }
+                    Text(
+                        "Detected means the agent's own folder is there. Connected means Tessera's MCP server " +
+                            "is registered with it; Hermes is only marked ready when `hermes mcp test tessera` passes too.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -176,8 +371,11 @@ fun SetupScreen(
                     }
                 } else if (!installed) {
                     InstallControls(install, if (chroot) status.su != null else status.prootBinary, onInstall, onCancelInstall)
-                } else if (chroot) {
-                    RemoveLinux(removingLinux, onRemoveLinux)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinuxUpdateControls(linuxUpdate, onCheckLinuxUpdate, onUpdateLinux)
+                        if (chroot) RemoveLinux(removingLinux, onRemoveLinux)
+                    }
                 }
             }
         }
@@ -200,6 +398,7 @@ fun SetupScreen(
             }
         }
         item {
+            val context = LocalContext.current
             SetupItem(
                 state = if (diagnosticsEnabled) ItemState.Done else ItemState.Warn,
                 title = "Help and diagnostics",
@@ -224,6 +423,43 @@ fun SetupScreen(
                         FilledTonalButton(onClick = onCopyDiagnostics) { Text("Copy diagnostics") }
                         TextButton(onClick = onShowIntro) { Text("Show intro") }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = onRefreshDiagnostics) { Text("Refresh diagnostics") }
+                    }
+                    Text(
+                        when {
+                            diagnosticsStatus.writing -> "Writing the snapshot…"
+                            diagnosticsStatus.error != null -> "Couldn't write the snapshot: ${diagnosticsStatus.error}"
+                            diagnosticsStatus.at > 0 -> "Last snapshot: " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
+                                .format(java.util.Date(diagnosticsStatus.at))
+                            else -> "No snapshot written yet."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (diagnosticsStatus.error != null) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "From inside Linux, `tessera-mcp tools` talks to Tessera directly. " +
+                            "/run/tessera is on PATH, and /usr/local/bin/tessera-mcp points at it, so a " +
+                            "script or a non-login shell finds it too.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val command = "tessera-mcp tools"
+                    Text(
+                        command,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            .padding(12.dp),
+                    )
+                    TextButton(onClick = {
+                        context.getSystemService(ClipboardManager::class.java)
+                            .setPrimaryClip(ClipData.newPlainText("tessera-mcp command", command))
+                    }) { Text("Copy command") }
                     Text(
                         "Copy puts those notes and the recent logs on your clipboard, to paste " +
                             "into any AI you like. It names your apps and folders, so read it " +
@@ -300,6 +536,92 @@ private fun BackupItem(
  * Deletes chroot mode's system, which uninstalling Tessera leaves behind: it's outside the app's
  * storage, where Android doesn't look. Says what goes, as there's no getting it back.
  */
+@Composable
+private fun LinuxUpdateControls(
+    update: com.daryan.tessera.container.LinuxUpdateState,
+    onCheck: () -> Unit,
+    onUpdate: () -> Unit,
+) {
+    var confirm by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            update.running -> {
+                Text("Updating Debian packages…", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Your files, installed apps and settings stay. This can take a while.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            update.checking -> Text("Checking Debian's package lists…", style = MaterialTheme.typography.bodyMedium)
+            update.error != null -> {
+                Text(
+                    "Update failed: ${update.error}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                TextButton(onClick = onCheck) { Text("Retry") }
+            }
+            update.count == null -> TextButton(onClick = onCheck) { Text("Check for updates") }
+            update.count == 0 -> {
+                Text(
+                    "Debian packages are up to date.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = onCheck) { Text("Check again") }
+            }
+            else -> {
+                val count = update.count ?: 0
+                Text("$count package ${if (count == 1) "update" else "updates"} available.", style = MaterialTheme.typography.bodyMedium)
+                FilledTonalButton(onClick = { confirm = true }) { Text("Update Linux") }
+                Text(
+                    "Updates Debian packages in place. Files, installed apps and settings stay; a package " +
+                        "upgrade can still break something, so back up first if you want a way back.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if ((update.running || update.error != null) && update.log.isNotBlank()) {
+            Text(
+                update.log,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .verticalScroll(rememberScrollState())
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .padding(10.dp),
+            )
+        }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Update Linux packages?") },
+            text = {
+                Text(
+                    "Tessera runs apt-get update and apt-get upgrade inside Linux. Every installed package " +
+                        "moves to its current Debian version; apt won't remove a package to do it, so a " +
+                        "held-back one stays as it is. Your home folder, installed apps and settings stay. " +
+                        "Close running Linux apps first. A package upgrade can still break something: " +
+                        "Setup → Back up gives you a way back.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = false
+                    onUpdate()
+                }) { Text("Update") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+        )
+    }
+}
+
 @Composable
 private fun RemoveLinux(removing: Boolean, onRemove: (restoreLimit: Boolean) -> Unit) {
     var asking by remember { mutableStateOf(false) }
@@ -496,6 +818,45 @@ private fun DroidspacesContainerItem(status: HostStatus, actions: DroidspacesAct
 }
 
 @Composable
+private fun AgentRulesDialog(context: Context, onClose: () -> Unit) {
+    val agent = (context.applicationContext as? com.daryan.tessera.LauncherApplication)
+        ?.container?.agent
+    val file = agent?.let { File(it.dir, "instructions.md") }
+    var text by remember { mutableStateOf(file?.takeIf { it.exists() }?.readText().orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Agent rules") },
+        text = {
+            Column {
+                Text(
+                    "Added to Tessera's instructions for every agent, after its own. The same file " +
+                        "is /run/tessera/instructions.md in Linux (~/.tessera/instructions.md), so " +
+                        "an agent can edit it too. New sessions see changes.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 6,
+                    maxLines = 14,
+                    placeholder = { Text("e.g. Ask before installing packages. Prefer Firefox for browsing.") },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                file?.let { runCatching { it.writeText(text) } }
+                onClose()
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
+}
+
+@Composable
 private fun SetupItem(
     state: ItemState,
     title: String,
@@ -565,6 +926,103 @@ private fun InstallControls(
             Spacer(Modifier.width(8.dp))
             Text(if (install is InstallState.Failed) "Try again" else "Install")
         }
+    }
+}
+
+@Composable
+private fun AgentSetupRow(
+    agent: com.daryan.tessera.agent.AgentInstallState,
+    onInstall: (String) -> Unit,
+    onConnect: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    var showLog by remember(agent.id) { mutableStateOf(false) }
+    var confirmInstall by remember(agent.id) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(agent.name, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    buildString {
+                        append(agent.status)
+                        if (agent.detected && agent.installed != true) append(" · detected")
+                        if (agent.connected) append(" · connected")
+                        else if (agent.installed == true) append(" · not connected")
+                        if (agent.verified) append(" · verified")
+                        agent.version?.takeIf { it.isNotBlank() }?.let { append("\n$it") }
+                        agent.path?.takeIf { it.isNotBlank() }?.let { append("\n$it") }
+                        agent.home?.takeIf { it.isNotBlank() }?.let { append("\nHOME $it") }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (agent.busy) {
+                    Text(
+                        "Installing can take 10–20 minutes on a phone. The log fills in as each step finishes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            when {
+                agent.busy -> ContainedLoadingIndicator(Modifier.size(24.dp))
+                agent.installed == true -> FilledTonalButton(onClick = { onConnect(agent.id) }) {
+                    Text(if (agent.connected) "Reconnect" else "Connect")
+                }
+                else -> FilledTonalButton(onClick = { confirmInstall = true }) { Text("Install") }
+            }
+        }
+        agent.error?.let { message ->
+            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { confirmInstall = true }) { Text("Retry") }
+                TextButton(onClick = {
+                    context.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("${agent.name} error", message))
+                }) { Text("Copy error") }
+            }
+        }
+        agent.provider?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (agent.log.isNotBlank()) {
+            TextButton(onClick = { showLog = !showLog }) {
+                Text(if (showLog) "Hide install log" else "Install log")
+            }
+            if (showLog) {
+                Text(
+                    agent.log,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState())
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .padding(10.dp),
+                )
+            }
+        }
+    }
+    if (confirmInstall) {
+        AlertDialog(
+            onDismissRequest = { confirmInstall = false },
+            title = { Text("Install ${agent.name}?") },
+            text = {
+                Text(
+                    "This downloads and runs ${agent.name}'s official installer inside Linux, as your Linux user. " +
+                        "It needs a network connection, and its packages are installed with apt (root is asked for in chroot mode).",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmInstall = false
+                    onInstall(agent.id)
+                }) { Text("Install") }
+            },
+            dismissButton = { TextButton(onClick = { confirmInstall = false }) { Text("Cancel") } },
+        )
     }
 }
 
