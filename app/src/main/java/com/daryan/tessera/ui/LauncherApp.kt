@@ -184,7 +184,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     var editingShortcut by remember { mutableStateOf<Shortcut?>(null) }
     /** A tile whose agent isn't installed: offer Setup's install, never a download here. */
     var missingAgent by remember { mutableStateOf<com.daryan.tessera.agent.AgentSpec?>(null) }
-    val newPrograms by vm.newPrograms.collectAsStateWithLifecycle()
     var graphicsApp by remember { mutableStateOf<PermissionManifest?>(null) }
     var execApp by remember { mutableStateOf<PermissionManifest?>(null) }
     var showTrackpad by remember { mutableStateOf(false) }
@@ -979,14 +978,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
             onDismiss = { editingShortcut = null },
             onSave = { vm.saveShortcut(it); editingShortcut = null },
             loadPrograms = { vm.programs() },
-        )
-    }
-
-    if (newPrograms.isNotEmpty()) {
-        NewProgramsDialog(
-            programs = newPrograms,
-            onAdd = { vm.addPrograms(it) },
-            onDismiss = { vm.dismissNewPrograms() },
         )
     }
 

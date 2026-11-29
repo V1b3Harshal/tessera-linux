@@ -38,7 +38,6 @@ import com.daryan.tessera.files.FileBrowser
 import com.daryan.tessera.files.FilesEngine
 import com.daryan.tessera.files.GuestFiles
 import com.daryan.tessera.files.Program
-import com.daryan.tessera.files.ProgramStore
 import com.daryan.tessera.store.CatalogState
 import com.daryan.tessera.store.Missing
 import com.daryan.tessera.store.MissingPackages
@@ -103,7 +102,6 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Where USB drives and SD cards appear in apps allowed to see them. */
 private const val DRIVES = "/media/user"
@@ -965,97 +963,8 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---- programs installed from a terminal ------------------------------------------------
-
-    private val programStore by lazy { ProgramStore(File(paths.filesDir, "programs.json")) }
-    private val scanningPrograms = AtomicBoolean(false)
-    private val scanAgain = AtomicBoolean(false)
-
-    private val _newPrograms = MutableStateFlow<List<Program>>(emptyList())
-
-    /** Executables a terminal session left behind, for [NewProgramsDialog] to offer once. */
-    val newPrograms: StateFlow<List<Program>> = _newPrograms
-
     /** Every executable on the guest's PATH, for the shortcut dialog's program picker. */
     suspend fun programs(): List<Program> = files.programs(filesEngine(_status.value, _mode.value))
-
-    /**
-     * Compares PATH with the last scan. [announce] offers what appeared since; without it the
-     * scan only keeps the snapshot current (the picker and the first run use that).
-     */
-    fun scanPrograms(announce: Boolean = false) {
-        if (!scanningPrograms.compareAndSet(false, true)) {
-            // A terminal that closes while the first scan runs still gets its offer.
-            if (announce) scanAgain.set(true)
-            return
-        }
-        viewModelScope.launch {
-            try {
-                var list: List<Program>? = null
-                // A scan can lose the race with a container still shutting down, or with su;
-                // trying again is cheaper than making the user open another terminal.
-                for (attempt in 0..2) {
-                    val result = runCatching { programs() }
-                    list = result.getOrNull()
-                    if (list != null) break
-                    if (attempt < 2) delay(4_000)
-                }
-                if (list != null) {
-                    val known = container.shortcuts.shortcuts.value
-                    val paths = known.mapNotNull { it.executablePath }.toSet()
-                    val provided = known.map { it.provides }.filter { it.isNotBlank() }.toSet()
-                    val fresh = programStore.fresh(list).filterNot { it.path in paths || it.name in provided }
-                    if (announce && fresh.isNotEmpty()) _newPrograms.value = fresh
-                }
-            } finally {
-                scanningPrograms.set(false)
-                if (scanAgain.compareAndSet(true, false)) scanPrograms(announce = true)
-            }
-        }
-    }
-
-    fun dismissNewPrograms() { _newPrograms.value = emptyList() }
-
-    /** Puts [programs] on the launcher, skipping ones already there, and clears the offer. */
-    fun addPrograms(programs: List<Program>) {
-        val existing = container.shortcuts.shortcuts.value
-        val taken = existing.map { it.command.trim() }.toSet()
-        val paths = existing.mapNotNull { it.executablePath }.toSet()
-        val provided = existing.map { it.provides }.filter { it.isNotBlank() }.toSet()
-        programs.filterNot { it.command in taken || it.path in paths || it.name in provided }.forEach { program ->
-            saveShortcut(
-                Shortcut(
-                    // Stable per executable: scanning again updates the tile instead of adding one.
-                    id = Shortcut.idForPath(program.path),
-                    name = program.name,
-                    command = program.command,
-                    description = program.path,
-                    source = Shortcut.SOURCE_DISCOVERED,
-                    advanced = Shortcut.isAdvancedProgram(program.name),
-                    provides = program.name,
-                ),
-            )
-        }
-        _newPrograms.value = emptyList()
-    }
-
-    init {
-        // A terminal can install anything by its own means. When one closes, see what appeared
-        // on PATH and offer it; nothing here knows which installer ran.
-        viewModelScope.launch {
-            val running = mutableSetOf<String>()
-            sessions.sessions.collect { list ->
-                val now = list.filter { it.running && it.terminal != null }.mapTo(mutableSetOf()) { it.session.id }
-                val started = now - running
-                // A terminal opened before the startup baseline landed: take it now, while the
-                // user is still typing, so what they install is still new when the shell closes.
-                if (started.isNotEmpty() && !programStore.hasSnapshot()) scanPrograms()
-                if (running.isNotEmpty() && (running - now).isNotEmpty()) scanPrograms(announce = true)
-                running.clear()
-                running.addAll(now)
-            }
-        }
-    }
 
     /** Finds the package with [missing] and installs it, in the queue; false when no system is ready. */
     fun installMissing(app: PermissionManifest, missing: Missing): Boolean {
@@ -1520,9 +1429,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             _status.value = s
-            // Take the PATH baseline as soon as Linux is ready, before the first terminal can
-            // install anything; otherwise that first session's tools would become the baseline.
-            if (!programStore.hasSnapshot() && blocker(s, _mode.value) == null) scanPrograms()
             refreshPrivilege()
             // If Droidspaces is the persisted mode, bring its selected, already-prepared container
             // up automatically. Do this once per selected name per ViewModel lifetime: refresh()

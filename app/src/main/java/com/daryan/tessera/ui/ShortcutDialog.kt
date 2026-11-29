@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -290,65 +289,5 @@ private fun ProgramPickerDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
-    )
-}
-
-/**
- * Offered after a terminal closes: the programs that appeared on PATH since the last scan. It
- * knows nothing about installers, so anything the user ran counts.
- */
-@Composable
-fun NewProgramsDialog(programs: List<Program>, onAdd: (List<Program>) -> Unit, onDismiss: () -> Unit) {
-    val chosen = remember(programs) { mutableStateOf<Set<String>>(programs.mapTo(mutableSetOf()) { it.path }) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(if (programs.size == 1) "Add ${programs.first().name} to Apps?" else "Add ${programs.size} new programs?")
-        },
-        text = {
-            Column {
-                Text(
-                    "These appeared in Linux while you were in a terminal. Pick the ones to put on the launcher.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                LazyColumn(Modifier.heightIn(max = 340.dp)) {
-                    items(programs, key = { it.path }) { program ->
-                        val on = program.path in chosen.value
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable { chosen.value = if (on) chosen.value - program.path else chosen.value + program.path }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = on,
-                                onCheckedChange = { checked ->
-                                    chosen.value = if (checked) chosen.value + program.path else chosen.value - program.path
-                                },
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(program.name, style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    program.path,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onAdd(programs.filter { it.path in chosen.value }) },
-                enabled = chosen.value.isNotEmpty(),
-            ) { Text("Add to Apps") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Not now") } },
     )
 }
