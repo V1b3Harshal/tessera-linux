@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -40,6 +41,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +62,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -290,28 +294,40 @@ fun SetupScreen(
         }
 
         item {
-            val installed = agents.count { it.installed == true }
-            SetupItem(
-                state = if (installed > 0) ItemState.Done else ItemState.Todo,
-                title = "Coding agents",
-                body = "Installed from here, then opened from their tile. Tessera never downloads anything " +
-                    "when you open a tile: a missing agent says so and points back to this page.",
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 8.dp, end = 4.dp),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    agents.forEach { agent ->
-                        AgentSetupRow(agent, onInstallAgent, onConnectAgent)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = onRefreshAgents) { Text("Check agents") }
-                    }
+                Column(Modifier.weight(1f)) {
+                    Text("Coding agents", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Detected means the agent's own folder is there. Connected means Tessera's MCP server " +
-                            "is registered with it; Hermes is only marked ready when `hermes mcp test tessera` passes too.",
+                        if (agents.isEmpty()) "Checking…"
+                        else "${agents.count { it.installed == true }} of ${agents.size} installed",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                TextButton(onClick = onRefreshAgents) {
+                    Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Check")
+                }
             }
+        }
+
+        items(agents, key = { it.id }) { agent ->
+            AgentCard(agent, onInstallAgent, onConnectAgent)
+        }
+
+        item {
+            Text(
+                "Install once here, then open the agent from its tile; tiles never download anything. " +
+                    "Detected means its folder is there, connected means Tessera's MCP server is registered " +
+                    "with it, and Hermes also has to pass `hermes mcp test tessera`.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
         }
 
         if (status == null) {
@@ -930,78 +946,127 @@ private fun InstallControls(
 }
 
 @Composable
-private fun AgentSetupRow(
+private fun AgentCard(
     agent: com.daryan.tessera.agent.AgentInstallState,
     onInstall: (String) -> Unit,
     onConnect: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    var showLog by remember(agent.id) { mutableStateOf(false) }
+    val c = MaterialTheme.colorScheme
     var confirmInstall by remember(agent.id) { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(agent.name, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    buildString {
-                        append(agent.status)
-                        if (agent.detected && agent.installed != true) append(" · detected")
-                        if (agent.connected) append(" · connected")
-                        else if (agent.installed == true) append(" · not connected")
-                        if (agent.verified) append(" · verified")
-                        agent.version?.takeIf { it.isNotBlank() }?.let { append("\n$it") }
-                        agent.path?.takeIf { it.isNotBlank() }?.let { append("\n$it") }
-                        agent.home?.takeIf { it.isNotBlank() }?.let { append("\nHOME $it") }
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (agent.busy) {
+    var showDetails by remember(agent.id) { mutableStateOf(false) }
+    var showLog by remember(agent.id) { mutableStateOf(false) }
+    val hasDetails = listOf(agent.version, agent.path, agent.home, agent.provider, agent.verifyError)
+        .any { !it.isNullOrBlank() }
+    val statusColor = when {
+        agent.error != null -> c.error
+        agent.connected -> c.primary
+        else -> c.onSurfaceVariant
+    }
+    Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = c.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AgentBadge(agent)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(agent.name, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Installing can take 10–20 minutes on a phone. The log fills in as each step finishes.",
+                        agentStatus(agent),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = statusColor,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                when {
+                    agent.busy -> Unit
+                    agent.installed == true -> FilledTonalButton(onClick = { onConnect(agent.id) }) {
+                        Text(if (agent.connected) "Reconnect" else "Connect")
+                    }
+                    else -> Button(onClick = { confirmInstall = true }) { Text("Install") }
+                }
+            }
+
+            if (agent.busy) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            agent.phase ?: "Working…",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (agent.startedAt > 0) {
+                            Text(
+                                elapsedSince(agent.startedAt),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(
+                        "A phone install can take 10–20 minutes. The log fills in as each step finishes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.onSurfaceVariant,
                     )
                 }
             }
-            when {
-                agent.busy -> ContainedLoadingIndicator(Modifier.size(24.dp))
-                agent.installed == true -> FilledTonalButton(onClick = { onConnect(agent.id) }) {
-                    Text(if (agent.connected) "Reconnect" else "Connect")
+
+            agent.error?.let { message ->
+                Surface(color = c.errorContainer, shape = MaterialTheme.shapes.medium) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(message, style = MaterialTheme.typography.bodySmall, color = c.onErrorContainer)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = {
+                                if (agent.installed == true) onConnect(agent.id) else confirmInstall = true
+                            }) { Text("Retry") }
+                            TextButton(onClick = {
+                                context.getSystemService(ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText("${agent.name} error", message))
+                            }) { Text("Copy error") }
+                        }
+                    }
                 }
-                else -> FilledTonalButton(onClick = { confirmInstall = true }) { Text("Install") }
             }
-        }
-        agent.error?.let { message ->
-            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { confirmInstall = true }) { Text("Retry") }
-                TextButton(onClick = {
-                    context.getSystemService(ClipboardManager::class.java)
-                        .setPrimaryClip(ClipData.newPlainText("${agent.name} error", message))
-                }) { Text("Copy error") }
-            }
-        }
-        agent.provider?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (agent.log.isNotBlank()) {
-            TextButton(onClick = { showLog = !showLog }) {
-                Text(if (showLog) "Hide install log" else "Install log")
-            }
-            if (showLog) {
-                Text(
-                    agent.log,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .verticalScroll(rememberScrollState())
-                        .clip(MaterialTheme.shapes.medium)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                        .padding(10.dp),
-                )
+
+            if (hasDetails || agent.log.isNotBlank()) {
+                TextButton(onClick = { showDetails = !showDetails }) {
+                    Text(if (showDetails) "Hide details" else "Details")
+                }
+                if (showDetails) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AgentDetail("Version", agent.version)
+                        AgentDetail("Location", agent.path)
+                        AgentDetail("Home", agent.home)
+                        AgentDetail("Provider", agent.provider)
+                        AgentDetail(
+                            "Verification",
+                            agent.verifyError ?: if (agent.verified) "Passed" else null,
+                        )
+                        if (agent.log.isNotBlank()) {
+                            TextButton(onClick = { showLog = !showLog }) {
+                                Text(if (showLog) "Hide install log" else "Install log")
+                            }
+                            if (showLog) {
+                                Text(
+                                    agent.log,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 220.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .background(c.surfaceContainerHighest)
+                                        .padding(10.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1023,6 +1088,72 @@ private fun AgentSetupRow(
             },
             dismissButton = { TextButton(onClick = { confirmInstall = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/** One line for the card: what the user has to do next, not every flag at once. */
+private fun agentStatus(agent: com.daryan.tessera.agent.AgentInstallState): String = when {
+    agent.busy -> "Working…"
+    agent.error != null -> "Needs attention"
+    agent.connected && agent.verified -> "Connected and verified"
+    agent.connected -> "Connected"
+    agent.installed == true -> "Installed, not connected"
+    agent.detected -> "Found in Linux, not set up"
+    agent.installed == false -> "Not installed"
+    else -> "Waiting for Linux"
+}
+
+@Composable
+private fun AgentBadge(agent: com.daryan.tessera.agent.AgentInstallState) {
+    val c = MaterialTheme.colorScheme
+    val (bg, fg) = when {
+        agent.error != null -> c.errorContainer to c.onErrorContainer
+        agent.busy -> c.surfaceContainerHighest to c.onSurfaceVariant
+        agent.installed == true -> c.tertiaryContainer to c.onTertiaryContainer
+        else -> c.surfaceContainerHighest to c.onSurfaceVariant
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(40.dp).clip(MaterialShapes.Circle.toShape()).background(bg),
+    ) {
+        when {
+            agent.busy -> ContainedLoadingIndicator(Modifier.size(22.dp))
+            agent.error != null -> Icon(Icons.Rounded.Warning, null, Modifier.size(20.dp), tint = fg)
+            agent.installed == true -> Icon(Icons.Rounded.Check, null, tint = fg)
+            else -> Icon(Icons.Rounded.Add, null, tint = fg)
+        }
+    }
+}
+
+@Composable
+private fun AgentDetail(label: String, value: String?) {
+    if (value.isNullOrBlank()) return
+    Row {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(92.dp),
+        )
+        Text(value, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+    }
+}
+
+/** How long the current install or connect has run, ticking while it does. */
+@Composable
+private fun elapsedSince(startedAt: Long): String {
+    var now by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAt) {
+        while (startedAt > 0) {
+            now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+    val seconds = ((now - startedAt) / 1000).coerceAtLeast(0)
+    return if (seconds >= 3600) {
+        "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+    } else {
+        "%d:%02d".format(seconds / 60, seconds % 60)
     }
 }
 
