@@ -86,7 +86,8 @@ class ContainerService : Service() {
         jobs.count { it.state == JobState.Queued }.takeIf { it > 0 }?.let { add("$it waiting") }
         when (install) {
             is InstallState.Downloading -> add("Downloading Linux ${install.done * 100 / install.total.coerceAtLeast(1)}%")
-            InstallState.Resolving, InstallState.Extracting, InstallState.Configuring -> add("Installing Linux")
+            InstallState.Resolving, InstallState.Extracting, InstallState.Configuring,
+            InstallState.InstallingTools -> add("Installing Linux")
             else -> {}
         }
         if (running > 0) add(if (running == 1) "1 session running" else "$running sessions running")

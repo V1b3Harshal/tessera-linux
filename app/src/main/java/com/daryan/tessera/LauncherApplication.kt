@@ -110,9 +110,19 @@ class LauncherApplication : LorieApp() {
         }
 
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
-        override fun onActivityStarted(activity: Activity) {}
+        override fun onActivityStarted(activity: Activity) {
+            // An agent prompt belongs in the window in front, not as a notification, while any
+            // Tessera screen is visible.
+            if (visibleActivities.incrementAndGet() == 1) visible = true
+        }
         override fun onActivityPaused(activity: Activity) {}
-        override fun onActivityStopped(activity: Activity) {}
+        override fun onActivityStopped(activity: Activity) {
+            if (visibleActivities.decrementAndGet() <= 0) {
+                visible = false
+                // A prompt that was drawn in the window just left needs its own window now.
+                if (::container.isInitialized) container.agent.approvals.onBackgrounded()
+            }
+        }
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
     }
 
@@ -138,10 +148,18 @@ class LauncherApplication : LorieApp() {
         edit.putInt(X11_DEFAULTS_VERSION, CURRENT_X11_DEFAULTS).apply()
     }
 
-    private companion object {
-        const val X11_DEFAULTS_APPLIED = "tessera_x11_defaults" // version 1, before versioning
-        const val X11_DEFAULTS_VERSION = "tessera_x11_defaults_version"
-        const val CURRENT_X11_DEFAULTS = 2
+    companion object {
+        private const val X11_DEFAULTS_APPLIED = "tessera_x11_defaults" // version 1, before versioning
+        private const val X11_DEFAULTS_VERSION = "tessera_x11_defaults_version"
+        private const val CURRENT_X11_DEFAULTS = 2
+
+        /** How many Tessera activities are started (not stopped); see [visible]. */
+        private val visibleActivities = java.util.concurrent.atomic.AtomicInteger()
+
+        /** Whether a Tessera screen is on screen, so a prompt can be drawn in it. */
+        @Volatile
+        var visible: Boolean = false
+            private set
     }
 }
 
@@ -171,7 +189,10 @@ class LauncherContainer(private val app: Application) {
     val flathub = com.daryan.tessera.store.FlathubCatalog(java.io.File(app.filesDir, "store"), scope)
     val screenshots = com.daryan.tessera.store.Screenshots(java.io.File(app.cacheDir, "screenshots"))
     val registry = StoreRegistry(java.io.File(app.filesDir, "apps"), catalog)
-    val installer = RootfsInstaller(paths, OciRegistry(), scope, Process.myUid(), Process.myUid())
+    val installer = RootfsInstaller(
+        paths, OciRegistry(), scope, Process.myUid(), Process.myUid(),
+        dns = { HostDns.servers(app) },
+    )
 
     /** Apps that ship with the launcher. */
     val bundledApps: List<PermissionManifest> by lazy { loadBundledApps(app) }

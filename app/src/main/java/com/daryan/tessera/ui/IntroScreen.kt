@@ -124,7 +124,6 @@ private val SLIDES = listOf(
         listOf(
             "Files: your phone's storage and the Linux system side by side. Copy, compress, edit, open with any app, install a .deb.",
             "Sessions: a task manager with every Linux process, live CPU and memory, and End task (tap twice to be sure).",
-            "PC trackpad, in the side menu: your phone becomes a trackpad and keyboard for a computer, over Bluetooth (or USB, with root).",
         ),
     ),
     Slide(

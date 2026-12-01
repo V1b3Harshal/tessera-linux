@@ -8,11 +8,11 @@ over a Unix socket. It knows no features of its own: the tool list, instructions
 all come from the app, so an app update reaches every harness without touching this file.
 
     tessera-mcp                 MCP server on stdin/stdout (what harness configs run)
-    tessera-mcp install         write/refresh configs for the harnesses found here
+    tessera-mcp install         refresh the generic skill and AGENTS.md note
     tessera-mcp tools           list tools, one per line
     tessera-mcp call NAME JSON  call a tool and print its result
     tessera-mcp state           print the phone state snapshot
-    tessera-mcp doctor          check the socket, token and installed harnesses
+    tessera-mcp doctor          check the socket, token and skill
 
 Standard library only. Logs go to stderr; stdout belongs to MCP.
 """
@@ -20,7 +20,6 @@ Standard library only. Logs go to stderr; stdout belongs to MCP.
 import json
 import hashlib
 import os
-import shutil
 import socket
 import stat
 import sys
@@ -133,6 +132,10 @@ class Bridge:
             self.pending.clear()
 
     def request(self, method, params=None, token=None, timeout=120):
+        # The app can restart (a permission change, a crash) and close this socket. Reconnect
+        # for the next call instead of failing every one after it with Broken pipe.
+        if not self.alive:
+            self.connect()
         with self.lock:
             self.next_id += 1
             request_id = self.next_id
@@ -148,16 +151,18 @@ class Bridge:
         try:
             with self.lock:
                 self.sock.sendall(data)
-        except OSError:
+        except OSError as error:
             self.alive = False
-            raise
+            raise ConnectionError(
+                "Tessera restarted or closed its bridge (%s); retry this call" % error
+            ) from None
         if not waiter["event"].wait(timeout):
             with self.lock:
                 self.pending.pop(request_id, None)
             raise TimeoutError("Tessera did not answer %s in %ss" % (method, timeout))
         response = waiter["response"]
         if response is None:
-            raise ConnectionError("Tessera closed the connection")
+            raise ConnectionError("Tessera closed the connection (it may have restarted); retry this call")
         if "error" in response:
             raise RuntimeError(response["error"].get("message", "Tessera error"))
         return response.get("result", {})
@@ -291,7 +296,7 @@ class Mcp:
                 self.error(request_id, -32000, str(error))
 
 
-# ---- installing into harnesses -----------------------------------------------------------
+# ---- installing the generic skill -------------------------------------------------------
 
 
 def write_atomic(path, text):
@@ -411,32 +416,6 @@ def strip_comments(text):
     return "".join(out).strip()
 
 
-def merge_json(path, mutate):
-    data = {}
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-        except (OSError, ValueError):
-            return False
-    if not isinstance(data, dict):
-        return False
-    mutate(data)
-    write_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    return True
-
-
-def detect():
-    home = os.path.expanduser("~")
-    found = {}
-    found["claude"] = bool(shutil.which("claude") or os.path.isdir(os.path.join(home, ".claude"))
-                           or os.path.exists(os.path.join(home, ".claude.json")))
-    found["opencode"] = bool(shutil.which("opencode") or os.path.isdir(os.path.join(home, ".config", "opencode")))
-    found["hermes"] = bool(shutil.which("hermes") or os.path.isdir(os.path.join(home, ".hermes")))
-    found["codex"] = bool(shutil.which("codex") or os.path.isdir(os.path.join(home, ".codex")))
-    return found
-
-
 def skill_text(hello, extra=""):
     tools = hello.get("tools", []) if hello else []
     groups = {}
@@ -469,8 +448,8 @@ def skill_text(hello, extra=""):
         "- Destructive tools are marked; say what you will do before calling one.",
         "- `files.*` paths are Android paths (`/sdcard/...`), not container paths.",
         "- Use `sessions.log` to diagnose a launch that failed; it holds the app's output.",
-        "- Your own settings live at `/run/tessera/` (and `~/.tessera/` links there):",
-        "  `instructions.md`, `skill.md`, `config.json`.",
+        "- Your Tessera settings live at `/run/tessera/` (and `~/.tessera/` links there):",
+        "  `skill.md` and `config.json`. Rules for how you work belong in your own harness config.",
         "",
     ]
     for group in sorted(groups):
@@ -502,46 +481,9 @@ def skill_text(hello, extra=""):
 
 
 def install_skill(home, text, force=False):
-    targets = [
-        os.path.join(home, ".agents", "skills", "tessera", "SKILL.md"),
-        os.path.join(home, ".claude", "skills", "tessera", "SKILL.md"),
-        os.path.join(home, ".config", "opencode", "skills", "tessera", "SKILL.md"),
-        os.path.join(home, ".hermes", "skills", "tessera", "SKILL.md"),
-    ]
-    return [path for path in targets if managed_write(home, path, text, force)]
-
-
-def insert_yaml_server(home, path, command, force=False):
-    managed = load_managed(home)
-    text = read_text(path)
-    block = BEGIN + "\n  tessera:\n    command: %s\n    args: []\n" % json.dumps(command) + END
-    if BEGIN in text and END in text:
-        start = text.index(BEGIN)
-        end = text.index(END, start) + len(END)
-        current = text[start:end]
-        recorded = managed.get(path)
-        if recorded not in (None, digest(current)) and not force:
-            log("kept your edits in:", path)
-            return False
-        write_atomic(path, text[:start] + block + text[end:])
-    else:
-        lines = text.splitlines()
-        out = []
-        inserted = False
-        for line in lines:
-            out.append(line)
-            if not inserted and line.strip() == "mcp_servers:":
-                out.append(block)
-                inserted = True
-        if not inserted:
-            if text.strip():
-                out.append("")
-            out.append("mcp_servers:")
-            out.append(block)
-        write_atomic(path, "\n".join(out).rstrip() + "\n")
-    managed[path] = digest(block)
-    save_managed(home, managed)
-    return True
+    """The cross-agent skill folder; harness-specific ones are the user's to create."""
+    path = os.path.join(home, ".agents", "skills", "tessera", "SKILL.md")
+    return [path] if managed_write(home, path, text, force) else []
 
 
 def add_marker_block(home, path, block, force=False):
@@ -555,7 +497,7 @@ def link_user_files(home, bridge):
     source = os.path.dirname(bridge.path)
     folder = os.path.join(home, ".tessera")
     os.makedirs(folder, exist_ok=True)
-    for name in ("instructions.md", "skill.md", "config.json"):
+    for name in ("skill.md", "config.json"):
         target = os.path.join(source, name)
         link = os.path.join(folder, name)
         if os.path.exists(target) and not os.path.lexists(link):
@@ -566,12 +508,11 @@ def link_user_files(home, bridge):
 
 
 def install(bridge, quiet=False, force=False):
+    """Refresh the generic skill and AGENTS.md note. Harness configs are the user's to edit:
+    Tessera doesn't guess which harnesses exist or where each keeps its MCP servers."""
     home = os.path.expanduser("~")
     hello = bridge.hello if bridge else None
-    command = shim_path()
-    found = detect()
     config = user_config(bridge)
-    toggles = config.get("harnesses") or {}
     disabled = set(config.get("disabledTools") or [])
     if hello and disabled:
         hello = dict(hello)
@@ -580,39 +521,7 @@ def install(bridge, quiet=False, force=False):
 
     skill = skill_text(hello, user_skill(bridge))
     if install_skill(home, skill, force):
-        installed.append("skills")
-
-    # Claude Code: user-scope MCP servers live in ~/.claude.json.
-    if found["claude"] and toggles.get("claude", True):
-        def claude(data):
-            servers = data.setdefault("mcpServers", {})
-            servers["tessera"] = {"type": "stdio", "command": command, "args": [], "env": {}}
-        if merge_json(os.path.join(home, ".claude.json"), claude):
-            installed.append("claude-code")
-
-    # OpenCode V2: mcp.servers, type local.
-    if found["opencode"] and toggles.get("opencode", True):
-        def opencode(data):
-            mcp = data.setdefault("mcp", {})
-            servers = mcp.setdefault("servers", {})
-            servers["tessera"] = {"type": "local", "command": [command], "enabled": True}
-        if merge_json(os.path.join(home, ".config", "opencode", "opencode.json"), opencode):
-            installed.append("opencode")
-
-    # Hermes: mcp_servers in ~/.hermes/config.yaml.
-    if found["hermes"] and toggles.get("hermes", True):
-        if insert_yaml_server(home, os.path.join(home, ".hermes", "config.yaml"), command, force):
-            installed.append("hermes")
-
-    # Codex: TOML table.
-    if found["codex"] and toggles.get("codex", True):
-        if add_marker_block(
-            home,
-            os.path.join(home, ".codex", "config.toml"),
-            BEGIN + "\n[mcp_servers.tessera]\ncommand = %s\nargs = []\n" % json.dumps(command) + END,
-            force,
-        ):
-            installed.append("codex")
+        installed.append("skill")
 
     # Instructions every AGENTS.md-reading harness picks up.
     note = (
@@ -620,17 +529,13 @@ def install(bridge, quiet=False, force=False):
         "## Tessera\n\n"
         "This phone runs Tessera. The `tessera` MCP server is your hands on Android: launch its\n"
         "Linux apps, read sessions and files, run shell as root or adb, and use Labs. Read\n"
-        "`tessera.state` first, and the MCP tool list for the live tools. Your own rules live at\n"
-        "`/run/tessera/instructions.md` and `~/.tessera/instructions.md`; the skill at\n"
-        "`~/.agents/skills/tessera/SKILL.md` has the details.\n"
+        "`tessera.state` first, and the MCP tool list for the live tools. Your own rules stay in\n"
+        "your own harness config; the skill at `~/.agents/skills/tessera/SKILL.md` has the\n"
+        "Tessera details.\n"
         + END
     )
-    for path in (
-        os.path.join(home, "AGENTS.md"),
-        os.path.join(home, ".config", "opencode", "AGENTS.md"),
-        os.path.join(home, ".claude", "CLAUDE.md"),
-    ):
-        add_marker_block(home, path, note, force)
+    if add_marker_block(home, os.path.join(home, "AGENTS.md"), note, force):
+        installed.append("AGENTS.md")
 
     link_user_files(home, bridge)
     os.makedirs(os.path.join(home, ".tessera"), exist_ok=True)
@@ -638,10 +543,11 @@ def install(bridge, quiet=False, force=False):
     write_atomic(os.path.join(home, ".tessera", "revision"), revision + "\n")
 
     if not quiet:
-        log("installed for:", ", ".join(installed) if installed else "skills only")
-        log("detected:", ", ".join(name for name, yes in found.items() if yes) or "no harness yet")
+        log("installed:", ", ".join(installed) if installed else "nothing new")
         log("tools:", len((hello or {}).get("tools", [])), "revision:", revision or "unknown")
-        log("your settings: ~/.tessera/instructions.md, skill.md, config.json")
+        log("connect any harness by adding this stdio MCP server:")
+        log("  %s" % shim_path())
+        log("your settings: ~/.tessera/skill.md, config.json")
     return installed
 
 
@@ -665,7 +571,6 @@ def main(argv):
         if mode == "config":
             home = os.path.expanduser("~")
             print("folder:", os.path.join(home, ".tessera"))
-            print("instructions:", os.path.join(home, ".tessera", "instructions.md"))
             print("skill:", os.path.join(home, ".tessera", "skill.md"))
             print("config:", os.path.join(home, ".tessera", "config.json"))
             print(json.dumps(user_config(), indent=2))
@@ -674,7 +579,7 @@ def main(argv):
             path = find_socket()
             print("socket:", path or "MISSING")
             print("shim:", shim_path())
-            print("harnesses:", json.dumps(detect(), indent=2))
+            print("skill:", os.path.join(os.path.expanduser("~"), ".agents", "skills", "tessera", "SKILL.md"))
             if path:
                 bridge = connect()
                 hello = bridge.hello

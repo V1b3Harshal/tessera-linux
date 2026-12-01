@@ -150,7 +150,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val diagnosticsEnabled by vm.diagnosticsEnabled.collectAsStateWithLifecycle()
     val readiness by vm.readiness.collectAsStateWithLifecycle()
     val diagnosticsStatus by vm.diagnosticsStatus.collectAsStateWithLifecycle()
-    val agents by vm.agents.collectAsStateWithLifecycle()
     val linuxUpdate by vm.linuxUpdate.collectAsStateWithLifecycle()
     val agentApproval by vm.agentApproval.collectAsStateWithLifecycle()
     val agentPermissionRevision by vm.agentPermissionRevision.collectAsStateWithLifecycle()
@@ -183,10 +182,8 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     var confirmInstall by remember { mutableStateOf<PermissionManifest?>(null) }
     var editingShortcut by remember { mutableStateOf<Shortcut?>(null) }
     /** A tile whose agent isn't installed: offer Setup's install, never a download here. */
-    var missingAgent by remember { mutableStateOf<com.daryan.tessera.agent.AgentSpec?>(null) }
     var graphicsApp by remember { mutableStateOf<PermissionManifest?>(null) }
     var execApp by remember { mutableStateOf<PermissionManifest?>(null) }
-    var showTrackpad by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showAgentPermissions by remember { mutableStateOf(false) }
     val filesUi = remember { FilesUi() }
@@ -203,18 +200,10 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val installedPackages by vm.installedPackages.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val launchApp: (PermissionManifest) -> Unit = { app ->
-        val agent = vm.agentFor(app)
-        val agentState = agent?.let { spec -> vm.agents.value.firstOrNull { it.id == spec.id } }
-        if (agent != null && agentState?.installed == false) {
-            // Never install from a tile: say what's missing and point at Setup's one action.
+        vm.launch(app) { started ->
             openApp = null
-            missingAgent = agent
-        } else {
-            vm.launch(app) { started ->
-                openApp = null
-                destination = Destination.Sessions
-                if (started.terminal != null) TerminalActivity.open(context, started.session.id)
-            }
+            destination = Destination.Sessions
+            if (started.terminal != null) TerminalActivity.open(context, started.session.id)
         }
     }
     // Apps granted shared-storage folders need Android's storage permission first. Launch
@@ -367,12 +356,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         if (app != null) startApp(app) else snackbar.showSnackbar("That app isn't installed anymore")
     }
 
-    // A screen of its own, like the trackpad a cast gets: it drives a PC, not anything in here.
-    if (showTrackpad) {
-        PcTrackpadScreen(su = status?.su, onClose = { showTrackpad = false })
-        return
-    }
-
     val hazeState = rememberHazeState()
     val lowPower by vm.lowPower.collectAsStateWithLifecycle()
     val androidLinks by vm.androidLinks.collectAsStateWithLifecycle()
@@ -421,7 +404,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     terminal = closing { launchById("bash") },
                     rootShell = closing { launchById("root-shell") },
                     installFile = closing { installFromFile() },
-                    trackpad = closing { showTrackpad = true },
                     installs = closing { showQueue = true },
                     update = closing { updates.available?.let { openLink(it.url) } },
                     copyDiagnostics = closing {
@@ -602,7 +584,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     onToggleFavorite = { vm.tabStore.toggleFavorite(it.id) },
                     onEditShortcut = { app -> vm.shortcuts.value.firstOrNull { it.id == Shortcut.idOf(app) }?.let { editingShortcut = it } },
                     onNewShortcut = { editingShortcut = Shortcut(id = "", name = "", command = "") },
-                    onTrackpad = { showTrackpad = true },
                     onUninstall = { app ->
                         val shortcut = vm.shortcuts.value.firstOrNull { Shortcut.isShortcut(app) && it.id == Shortcut.idOf(app) }
                         if (shortcut != null) {
@@ -749,10 +730,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     readiness = readiness,
                     diagnosticsStatus = diagnosticsStatus,
                     onRefreshDiagnostics = { scope.launch { vm.refreshDiagnostics() } },
-                    agents = agents,
-                    onInstallAgent = vm::installAgent,
-                    onConnectAgent = vm::connectAgent,
-                    onRefreshAgents = vm::refreshAgents,
                     onAgentPermissions = { showAgentPermissions = true },
                     backup = backupProgress,
                     onBackup = {
@@ -822,6 +799,10 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
             onOpenUpdate = { updates.available?.let { openLink(it.url) } },
             onIntro = { showSettings = false; vm.setIntroSeen(false) },
             onAbout = { showAbout = true },
+            // Keyed on the revision so the switch follows a change made here or on the policy page.
+            agentAllowAll = remember(agentPermissionRevision) { vm.agentAllAllowed() },
+            onAgentAllowAll = vm::setAgentAllowAll,
+            onAgentPermissions = { showSettings = false; showAgentPermissions = true },
             onClose = { showSettings = false },
         )
     } }
@@ -836,9 +817,8 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
             permissions = vm.agentPermissions,
             revision = agentPermissionRevision,
             onAccess = vm::setAgentToolAccess,
-            onAllowAll = vm::setAgentAllowAll,
+            onAllAccess = vm::setAgentAllAccess,
             onClearSession = vm::clearAgentSessionGrants,
-            onReset = vm::resetAgentPermissions,
             onClose = { showAgentPermissions = false },
         )
     } }
@@ -947,27 +927,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                 }) { Text("Install") }
             },
             dismissButton = { TextButton(onClick = { confirmInstall = null }) { Text("Cancel") } },
-        )
-    }
-
-    missingAgent?.let { agent ->
-        AlertDialog(
-            onDismissRequest = { missingAgent = null },
-            title = { Text("${agent.name} isn't installed") },
-            text = {
-                Text(
-                    "Tessera only launches agents that are already installed. Install ${agent.name} once from " +
-                        "Setup → Coding agents; its installer output and any failure stay visible there.",
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    missingAgent = null
-                    destination = Destination.Setup
-                    vm.installAgent(agent.id)
-                }) { Text("Install from Setup") }
-            },
-            dismissButton = { TextButton(onClick = { missingAgent = null }) { Text("Not now") } },
         )
     }
 

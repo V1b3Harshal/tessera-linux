@@ -1,0 +1,150 @@
+# Termux:X11 raw-fd DRI3 present path for kbase PanVK.
+#
+# Adds the 1274 private modifier path from the Mali-G57 AHB-WSI tree on top of
+# the pinned zenithblue patch layer, so the X server can import our dma-buf
+# directly instead of copying every frame through MIT-SHM.
+#
+# Applied after the layer series by scripts/gpu/build-panvk.sh.
+diff --git a/src/panfrost/vulkan/panvk_wsi.c b/src/panfrost/vulkan/panvk_wsi.c
+index ef75f77..aaa106b 100644
+--- a/src/panfrost/vulkan/panvk_wsi.c
++++ b/src/panfrost/vulkan/panvk_wsi.c
+@@ -532,6 +532,7 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
+                             &instance->drirc.options,
+                             &(struct wsi_device_options){
+                                .sw_device = uses_kbase && !kbase_dmabuf,
++                               .x11_use_raw_fd_modifier =
+                                   kbase_dmabuf && kbase_raw_dri3,
+                             });
+    if (result != VK_SUCCESS)
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index ba84e36..eaed63b 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -92,6 +92,7 @@ wsi_device_init(struct wsi_device *wsi,
+    wsi->sw = device_options->sw_device || (WSI_DEBUG & WSI_DEBUG_SW);
+    wsi->wants_linear = (WSI_DEBUG & WSI_DEBUG_LINEAR) != 0;
+    wsi->x11.extra_xwayland_image = device_options->extra_xwayland_image;
++   wsi->x11.use_raw_fd_modifier = device_options->x11_use_raw_fd_modifier;
+    wsi->wayland.disable_timestamps = (WSI_DEBUG & WSI_DEBUG_NOWLTS) != 0;
+    wsi->emulate_24as32 = device_options->emulate_24as32;
+ #define WSI_GET_CB(func) \
+diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
+index cfb921d..2d266b3 100644
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -133,6 +133,11 @@ struct wsi_device {
+       /* adds an extra minImageCount when running under xwayland */
+       bool extra_xwayland_image;
+ 
++      /* Termux:X11/Winlator private DRI3 protocol: present a directly
++       * mmap-able dma-buf through PixmapFromBuffers with modifier 1274.
++       */
++      bool use_raw_fd_modifier;
++
+       /* Never report VK_SUBOPTIMAL_KHR. Used to workaround
+        * games that cannot handle SUBOPTIMAL correctly. */
+       bool ignore_suboptimal;
+@@ -267,6 +272,7 @@ struct wsi_device_options {
+    bool sw_device;
+    bool extra_xwayland_image;
+    bool emulate_24as32;
++   bool x11_use_raw_fd_modifier;
+ };
+ 
+ VkResult
+diff --git a/src/vulkan/wsi/wsi_common_x11.c b/src/vulkan/wsi/wsi_common_x11.c
+index 536dcd7..ba42653 100644
+--- a/src/vulkan/wsi/wsi_common_x11.c
++++ b/src/vulkan/wsi/wsi_common_x11.c
+@@ -1823,7 +1823,8 @@ x11_present_to_x11_dri3(struct x11_swapchain *chain, uint32_t image_index,
+        !wsi_device->x11.ignore_suboptimal)
+       options |= XCB_PRESENT_OPTION_SUBOPTIMAL;
+ 
+-   xshmfence_reset(image->shm_fence);
++   if (image->shm_fence)
++      xshmfence_reset(image->shm_fence);
+ 
+    if (!chain->base.image_info.explicit_sync) {
+       ++chain->sent_image_count;
+@@ -2852,7 +2853,28 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
+    }
+    image->pixmap = xcb_generate_id(chain->conn);
+ 
+-   if (image->base.drm_modifier != DRM_FORMAT_MOD_INVALID) {
++   if (chain->base.wsi->x11.use_raw_fd_modifier) {
++      /* Termux:X11 and Winlator's X server use 1274 as a private marker for a
++       * directly mmap-able raw fd; this is deliberately not a real DRM
++       * format modifier.
++       */
++      assert(image->base.num_planes == 1);
++      int fd = os_dupfd_cloexec(image->base.dma_buf_fd);
++      if (fd == -1)
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++      cookie =
++         xcb_dri3_pixmap_from_buffers_checked(chain->conn,
++                                              image->pixmap,
++                                              chain->window,
++                                              1,
++                                              pCreateInfo->imageExtent.width,
++                                              pCreateInfo->imageExtent.height,
++                                              image->base.row_pitches[0],
++                                              image->base.offsets[0],
++                                              0, 0, 0, 0, 0, 0,
++                                              chain->depth, bpp,
++                                              1274, &fd);
++   } else if (image->base.drm_modifier != DRM_FORMAT_MOD_INVALID) {
+       /* If the image has a modifier, we must have DRI3 v1.2. */
+       assert(chain->has_dri3_modifiers);
+ 
+@@ -2934,6 +2956,18 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
+ #endif
+ 
+ out_fence:
++   /* The raw-fd path is served by servers (Termux:X11) whose libxshmfence
++    * uses a pthread mutex in the shared mapping instead of futexes, so a
++    * fence handed over by a futex based client can never be triggered or
++    * destroyed correctly.  Present IDLE events give us the release
++    * notification instead.
++    */
++   if (chain->base.wsi->x11.use_raw_fd_modifier) {
++      image->shm_fence = NULL;
++      image->sync_fence = XCB_NONE;
++      return VK_SUCCESS;
++   }
++
+    fence_fd = xshmfence_alloc_shm();
+    if (fence_fd < 0)
+       goto fail_pixmap;
+@@ -2976,9 +3010,11 @@ x11_image_finish(struct x11_swapchain *chain,
+    xcb_void_cookie_t cookie;
+    if (!chain->base.wsi->sw || chain->has_mit_shm) {
+ #ifdef HAVE_X11_DRM
+-      cookie = xcb_sync_destroy_fence(chain->conn, image->sync_fence);
+-      xcb_discard_reply(chain->conn, cookie.sequence);
+-      xshmfence_unmap_shm(image->shm_fence);
++      if (image->sync_fence != XCB_NONE) {
++         cookie = xcb_sync_destroy_fence(chain->conn, image->sync_fence);
++         xcb_discard_reply(chain->conn, cookie.sequence);
++         xshmfence_unmap_shm(image->shm_fence);
++      }
+ #endif
+ 
+       cookie = xcb_free_pixmap(chain->conn, image->pixmap);
+@@ -3411,9 +3447,15 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+ #ifdef HAVE_X11_DRM
+       drm_image_params = (struct wsi_drm_image_params) {
+          .base.image_type = WSI_IMAGE_TYPE_DRM,
+-         .same_gpu = wsi_x11_check_dri3_compatible(wsi_device, conn),
++         /* The raw-fd path needs a linear, CPU-mmap-able image, so always take
++          * the prime/blit path instead of checking DRI3 device compatibility
++          * (which cannot work with a non-DRM kbase fd anyway).
++          */
++         .same_gpu = wsi_device->x11.use_raw_fd_modifier ? false :
++                     wsi_x11_check_dri3_compatible(wsi_device, conn),
+          .explicit_sync =
+ #ifdef HAVE_DRI3_EXPLICIT_SYNC
++            !wsi_device->x11.use_raw_fd_modifier &&
+             wsi_conn->has_dri3_explicit_sync &&
+             (present_caps & XCB_PRESENT_CAPABILITY_SYNCOBJ) &&
+             wsi_device_supports_explicit_sync(wsi_device),

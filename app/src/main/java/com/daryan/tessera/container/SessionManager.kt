@@ -12,6 +12,7 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -79,7 +80,9 @@ class SessionManager(
     /** Imported Linux themes, one of which [appearance] may name. */
     private val linuxThemes: LinuxThemes? = null,
 ) {
-    private val nextId = AtomicInteger(1)
+    // Ids keep counting across app restarts, so a stale "s3" from an agent never names a
+    // different session after a restart.
+    private val nextId = AtomicInteger(lastSessionId() + 1)
     private val _sessions = MutableStateFlow<List<RunningSession>>(emptyList())
     val sessions: StateFlow<List<RunningSession>> = _sessions
 
@@ -193,6 +196,7 @@ class SessionManager(
         val n = generateSequence { nextId.getAndIncrement() }.first { id ->
             File(paths.cacheDir, "sessions/s$id").let { it.deleteRecursively() || !it.exists() }
         }
+        rememberSessionId(n)
         // Hardware graphics for windowed apps, when it's on and the driver is in that system.
         val gpu = app.gui && gpuFor(app.id) && when (backend) {
             is ProotBackend -> GpuDriver.installed(context, paths.prootRootfs)
@@ -459,18 +463,56 @@ class SessionManager(
         _sessions.value.firstOrNull { it.session.id == id && it.terminal == null }?.let { x11.showWindow(it.session) }
     }
 
-    fun stop(id: String, reason: EndReason = EndReason.STOPPED) {
+    /**
+     * Ends a session. By default its processes are asked first (SIGTERM) and only killed after
+     * [STOP_GRACE_MS], so a program can flush and clean up; [force] skips the wait.
+     */
+    fun stop(id: String, reason: EndReason = EndReason.STOPPED, force: Boolean = false) {
         val s = _sessions.value.firstOrNull { it.session.id == id && it.running } ?: return
         update(id) { it.copy(endedBy = reason) }
-        // The whole tree: killing proot alone leaves its tracees running as orphans.
+        if (force) {
+            hardKill(s)
+            // And what detached from the tree on the way (D-Bus and accessibility-bus daemons).
+            killDetached(id, done = false)
+            return
+        }
+        // Ask the whole tree first: killing proot alone leaves its tracees running as orphans.
         when {
-            s.terminal != null -> ProcessTree.killTree(s.terminal.pid)
-            s.pid > 0 -> ProcessTree.killTree(s.pid)
+            s.terminal != null && s.terminal.pid > 0 -> ProcessTree.terminateTree(s.terminal.pid)
+            s.pid > 0 -> ProcessTree.terminateTree(s.pid)
             // Still starting its X server: stopping the server ends the launch.
             else -> servers.remove(id)?.destroy()
         }
-        // And what detached from the tree on the way (D-Bus and accessibility-bus daemons).
-        killDetached(id, done = false)
+        // Chroot sessions hide their processes from the app, so ask them through root too.
+        rootKill[id]?.let { su -> scope.launch(Dispatchers.IO) { ProcessTree.terminateSessionAsRoot(su, id) } }
+        scope.launch {
+            delay(STOP_GRACE_MS)
+            val still = _sessions.value.firstOrNull { it.session.id == id && it.running } ?: return@launch
+            hardKill(still)
+            killDetached(id, done = false)
+        }
+    }
+
+    private fun lastSessionId(): Int =
+        runCatching { File(paths.filesDir, SESSION_ID_FILE).readText().trim().toInt() }.getOrDefault(0)
+
+    private fun rememberSessionId(id: Int) = runCatching {
+        val file = File(paths.filesDir, SESSION_ID_FILE)
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(id.toString())
+        if (!tmp.renameTo(file)) {
+            file.writeText(id.toString())
+            tmp.delete()
+        }
+    }
+
+    private fun hardKill(s: RunningSession) {
+        when {
+            s.terminal != null && s.terminal.pid > 0 -> ProcessTree.killTree(s.terminal.pid)
+            s.pid > 0 -> ProcessTree.killTree(s.pid)
+            else -> servers.remove(s.session.id)?.destroy()
+        }
     }
 
     fun stopAll() = _sessions.value.filter { it.running }.forEach { stop(it.session.id) }
@@ -708,6 +750,10 @@ class SessionManager(
         const val PREFS = "launcher"
         /** How long a restart waits for the old session to end before starting the new one anyway. */
         const val RESTART_WAIT_MS = 5_000L
+        /** How long a stopping session has to exit on SIGTERM before it is killed. */
+        const val STOP_GRACE_MS = 2_000L
+        /** Where the last session number is kept, so ids keep counting across restarts. */
+        const val SESSION_ID_FILE = "session-id"
         const val KEY_GPU = "gpu_acceleration"
         const val KEY_GPU_APP = "gpu_acceleration_"
         const val KEY_GPU_FIXES = "gpu_fixes_"

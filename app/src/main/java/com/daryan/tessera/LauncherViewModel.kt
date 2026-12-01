@@ -14,18 +14,11 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.os.Build
-import com.daryan.tessera.agent.AgentInstallState
-import com.daryan.tessera.agent.AgentProbe
 import com.daryan.tessera.agent.AgentTool
 import com.daryan.tessera.agent.ApprovalDecision
 import com.daryan.tessera.agent.ApprovalRequest
 import com.daryan.tessera.agent.ToolAccess
-import com.daryan.tessera.agent.AgentRecord
-import com.daryan.tessera.agent.AgentSpec
-import com.daryan.tessera.agent.AgentSpecs
-import com.daryan.tessera.agent.AgentStore
 import com.daryan.tessera.agent.trimLog
-import com.daryan.tessera.container.AgentSummary
 import com.daryan.tessera.container.Readiness
 import com.daryan.tessera.container.ReadinessInput
 import com.daryan.tessera.container.ReadinessSnapshot
@@ -348,8 +341,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     val messages = _messages.receiveAsFlow()
 
     /** A destructive agent call waiting for the user's answer, or null. */
-    private val _agentApproval = MutableStateFlow<ApprovalRequest?>(null)
-    val agentApproval: StateFlow<ApprovalRequest?> = _agentApproval
+    val agentApproval: StateFlow<ApprovalRequest?> get() = container.agent.approvals.current
 
     /** Bumped whenever the permission policy changes, so the manager re-reads it. */
     private val _agentPermissionRevision = MutableStateFlow(0)
@@ -361,25 +353,31 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     fun agentTools(): List<AgentTool> = container.agent.registry.all()
 
     fun answerAgentApproval(decision: ApprovalDecision) {
-        val request = _agentApproval.value ?: return
-        when (decision) {
-            ApprovalDecision.SESSION -> agentPermissions.grantSession(request.tool)
-            ApprovalDecision.ALWAYS -> agentPermissions.setAccess(request.tool, ToolAccess.ALLOW)
-            else -> Unit
-        }
-        request.answer.complete(decision)
-        _agentApproval.value = null
+        container.agent.approvals.answer(decision)
         _agentPermissionRevision.value++
     }
 
     fun setAgentToolAccess(tool: String, access: ToolAccess) {
         agentPermissions.setAccess(tool, access)
+        // An explicit choice replaces the session grant it would otherwise hide behind.
+        agentPermissions.clearSessionGrant(tool)
         _agentPermissionRevision.value++
     }
 
-    fun setAgentAllowAll(on: Boolean) {
-        agentPermissions.setAllowAll(on)
+    /** One answer for every destructive tool. */
+    fun setAgentAllAccess(access: ToolAccess) {
+        agentPermissions.setAll(agentTools().map { it.name }, access)
+        agentPermissions.clearSession()
         _agentPermissionRevision.value++
+    }
+
+    /** Settings' switch: on means every destructive tool runs without asking. */
+    fun setAgentAllowAll(on: Boolean) =
+        setAgentAllAccess(if (on) ToolAccess.ALLOW else ToolAccess.ASK)
+
+    fun agentAllAllowed(): Boolean {
+        val tools = agentTools()
+        return tools.isNotEmpty() && tools.all { agentPermissions.access(it.name) == ToolAccess.ALLOW }
     }
 
     fun clearAgentSessionGrants() {
@@ -502,27 +500,9 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
 
     data class DiagnosticsStatus(val at: Long = 0, val writing: Boolean = false, val error: String? = null)
 
-    private val agentStore = AgentStore(File(paths.filesDir, "agents.json"))
-
-    /** Installed state, version and path of each agent, as last verified inside Linux. */
-    private val _agents = MutableStateFlow(
-        AgentSpecs.all.map { AgentInstallState(id = it.id, name = it.name) },
-    )
-    val agents: StateFlow<List<AgentInstallState>> = _agents
-
-    /** The agent a launcher entry starts, when it is one of [AgentSpecs]. */
-    fun agentFor(app: PermissionManifest): AgentSpec? {
-        if (!Shortcut.isShortcut(app)) return null
-        val s = container.shortcuts.shortcuts.value.firstOrNull { Shortcut.idOf(app) == it.id } ?: return null
-        return AgentSpecs.byId(s.id) ?: s.provides.takeIf { it.isNotBlank() }?.let(AgentSpecs::byExecutable)
-    }
-
-    /** Setup refreshes the snapshot and the agents on entry, as the audit asks. */
+    /** Setup refreshes the snapshot on entry. */
     fun onSetupOpened() {
-        viewModelScope.launch {
-            refreshDiagnostics()
-            refreshAgents()
-        }
+        viewModelScope.launch { refreshDiagnostics() }
     }
 
     /**
@@ -574,16 +554,11 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
                 shizuku = privilege.value?.shizuku?.name?.lowercase() ?: "not checked",
                 agentEnabled = com.daryan.tessera.agent.AgentBridge.enabled(context),
                 toolCount = container.agent.registry.size,
+                storageAccess = sharedStorageReadable(),
                 network = isOnline(context),
                 snapshotError = snapshotError,
-                agents = _agents.value.map {
-                    AgentSummary(
-                        id = it.id, name = it.name, installed = it.installed, version = it.version,
-                        path = it.path, detected = it.detected, connected = it.connected,
-                        verified = it.verified, error = it.error,
-                    )
-                },
-                optionalProvider = _agents.value.firstOrNull { it.id == "hermes" }?.provider,
+                agents = emptyList(),
+                optionalProvider = null,
             ),
         )
     }
@@ -606,6 +581,10 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** A denied listing returns null, which is how `files.*` finds out storage access is missing. */
+    private fun sharedStorageReadable(): Boolean =
+        runCatching { File("/sdcard").listFiles() != null }.getOrDefault(false)
+
     private fun isOnline(context: Context): Boolean? = runCatching {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
             ?: return null
@@ -613,234 +592,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         val caps = cm.getNetworkCapabilities(network) ?: return false
         caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }.getOrNull()
-
-    /** Checks each agent's exact executable, version and HOME inside Linux, without installing. */
-    fun refreshAgents() {
-        viewModelScope.launch {
-            val engine = filesEngine(_status.value, _mode.value)
-            val backend = engine.backend
-            if (backend == null) {
-                val why = engine.blocker ?: "Linux isn't ready"
-                _agents.update { list ->
-                    list.map { it.copy(installed = null, checkedAt = System.currentTimeMillis(), error = why) }
-                }
-                return@launch
-            }
-            val result = runCatching {
-                GuestFiles.start(backend, paths, emptyList(), root = false, "agent-probe").use { files ->
-                    files.run(AgentProbe.script())
-                }
-            }
-            val output = result.getOrNull()
-            if (output == null || !output.ok) {
-                val why = output?.err?.trim()?.lineSequence()?.lastOrNull { it.isNotBlank() }
-                    ?: result.exceptionOrNull()?.message ?: "The Linux shell didn't answer"
-                _agents.update { list ->
-                    list.map { it.copy(installed = null, checkedAt = System.currentTimeMillis(), error = why) }
-                }
-                return@launch
-            }
-            val values = AgentProbe.parse(output.text)
-            val now = System.currentTimeMillis()
-            _agents.update { list ->
-                list.map { s -> AgentSpecs.byId(s.id)?.let { AgentProbe.apply(s, it, values, now) } ?: s }
-            }
-            _agents.value.forEach { s ->
-                if (s.installed == true) {
-                    agentStore.save(s.id, AgentRecord(s.path.orEmpty(), s.version.orEmpty(), s.home.orEmpty(), now))
-                }
-            }
-            refreshDiagnostics()
-        }
-    }
-
-    /** Installs an agent from Setup: packages first, then its official installer, then a check. */
-    fun installAgent(id: String) {
-        val spec = AgentSpecs.byId(id) ?: return
-        val engine = filesEngine(_status.value, _mode.value)
-        val backend = engine.backend
-        if (backend == null) {
-            setAgentError(id, engine.blocker ?: "Linux isn't ready")
-            return
-        }
-        viewModelScope.launch {
-            updateAgent(id) {
-                it.copy(busy = true, error = null, log = "", startedAt = System.currentTimeMillis(), phase = "Installing packages")
-            }
-            val packageError = runCatching { ensureAgentPackages(spec, backend) }
-                .getOrElse { it.message ?: "Installing ${spec.packages.joinToString()} failed" }
-            if (packageError != null) {
-                setAgentError(id, packageError)
-                return@launch
-            }
-            runAgentInstall(spec, backend)
-        }
-    }
-
-    /**
-     * Installs [spec]'s packages through the queue (apt needs root), waiting for it, and returns
-     * the failure message if it failed. Packages already present are left alone.
-     */
-    private suspend fun ensureAgentPackages(spec: AgentSpec, backend: ContainerBackend): String? {
-        val have = container.registry.installed.value
-        if (have != null && spec.packages.all { it in have }) return null
-        val jobs = container.queue.jobs
-        if (jobs.value.none { it.active && it.packages == spec.packages }) {
-            container.queue.enqueue(
-                spec.name, spec.packages, QueueAction.INSTALL, null, backend,
-                fallback = debianFallback(),
-            ) {}
-        }
-        appendAgentLog(spec.id, "Installing ${spec.packages.joinToString()}…\n")
-        val finished = jobs.first { list -> list.none { it.active } }
-        val job = finished.lastOrNull { it.packages == spec.packages }
-        return (job?.state as? JobState.Failed)?.let { "Installing ${spec.packages.joinToString()}: ${it.message}" }
-    }
-
-    private suspend fun runAgentInstall(spec: AgentSpec, backend: ContainerBackend) {
-        updateAgent(spec.id) { it.copy(busy = true, error = null, phase = "Running the installer") }
-        appendAgentLog(
-            spec.id,
-            "Running the official installer. On a phone this can take 10–20 minutes; " +
-                "its output appears as it runs.\n",
-        )
-        val pending = StringBuilder()
-        var lastFlush = 0L
-        fun flush(force: Boolean = false) {
-            val now = System.currentTimeMillis()
-            if (pending.isEmpty() || (!force && now - lastFlush < 250)) return
-            appendAgentLog(spec.id, pending.toString())
-            pending.setLength(0)
-            lastFlush = now
-        }
-        val result = runCatching {
-            GuestFiles.start(
-                backend, paths, emptyList(), root = false,
-                sessionId = "agent-install-${spec.id}", network = true,
-            ).use { files ->
-                val install = files.runStreaming(
-                    "export PATH=\"\$HOME/.local/bin:\$HOME/.opencode/bin:\$HOME/.bun/bin:\$PATH\"\n" +
-                        spec.installScript,
-                ) { line ->
-                    pending.append(line)
-                    flush()
-                }
-                flush(force = true)
-                if (install.err.isNotBlank()) appendAgentLog(spec.id, install.err)
-                if (!install.ok) {
-                    throw IOException("The installer exited ${install.status}: " + lastLine(install.err.ifBlank { install.text }))
-                }
-                updateAgent(spec.id) { it.copy(phase = "Verifying the executable") }
-                val verify = files.run(AgentProbe.verifyScript(spec))
-                appendAgentLog(spec.id, verify.text + verify.err)
-                if (!verify.ok) {
-                    throw IOException("Installed, but ${spec.executable} isn't runnable: " + lastLine(verify.text.ifBlank { verify.err }))
-                }
-                val probe = files.run(AgentProbe.script())
-                AgentProbe.parse(verify.text) to AgentProbe.parse(probe.text)
-            }
-        }
-        result.onSuccess { (verified, parsed) ->
-            val now = System.currentTimeMillis()
-            updateAgent(spec.id) { s ->
-                val next = AgentProbe.apply(s, spec, parsed, now)
-                next.copy(
-                    busy = false,
-                    startedAt = 0,
-                    phase = null,
-                    installed = true,
-                    path = verified["PATH"]?.ifBlank { null } ?: next.path,
-                    home = verified["HOME"]?.ifBlank { null } ?: next.home,
-                    version = verified["VERSION"]?.ifBlank { null } ?: next.version,
-                    detected = true,
-                    error = null,
-                )
-            }
-            _agents.value.firstOrNull { it.id == spec.id }?.let { s ->
-                agentStore.save(spec.id, AgentRecord(s.path.orEmpty(), s.version.orEmpty(), s.home.orEmpty(), now))
-            }
-            viewModelScope.launch { refreshDiagnostics() }
-        }.onFailure { e ->
-            setAgentError(spec.id, e.message ?: "Install failed")
-        }
-    }
-
-    /**
-     * Registers Tessera in [spec]'s harness config and verifies it. For Hermes this means
-     * `tessera-mcp install`, then `hermes mcp list` and `hermes mcp test tessera`; both must pass.
-     */
-    fun connectAgent(id: String) {
-        val spec = AgentSpecs.byId(id) ?: return
-        val engine = filesEngine(_status.value, _mode.value)
-        val backend = engine.backend
-        if (backend == null) {
-            setAgentError(id, engine.blocker ?: "Linux isn't ready")
-            return
-        }
-        viewModelScope.launch {
-            updateAgent(id) { it.copy(busy = true, error = null) }
-            val result = runCatching {
-                GuestFiles.start(
-                    backend, paths, emptyList(), root = false,
-                    sessionId = "agent-connect-${spec.id}",
-                ).use { files ->
-                    val r = files.run(AgentProbe.connectScript(spec.harness))
-                    appendAgentLog(id, "$ python3 /run/tessera/tessera-mcp install\n" + r.text + r.err)
-                    if (!r.ok) throw IOException("Connecting failed: " + lastLine(r.err.ifBlank { r.text }))
-                    r.text
-                }
-            }
-            result.onSuccess { out ->
-                val values = AgentProbe.parse(out)
-                val connected = out.lineSequence().any { it.trim() == "CONNECTED" }
-                val testExit = values["TEST_EXIT"]?.toIntOrNull()
-                val verified = when (spec.harness) {
-                    "hermes" -> connected && testExit == 0
-                    else -> connected
-                }
-                val provider = values["DOCTOR_EXIT"]?.let { exit ->
-                    if (exit == "0") "hermes doctor: all checks passed."
-                    else "hermes doctor exited $exit; an optional provider (OpenRouter) may not be configured."
-                }
-                updateAgent(id) {
-                    it.copy(
-                        busy = false,
-                        connected = connected,
-                        verified = verified,
-                        detected = true,
-                        provider = provider ?: it.provider,
-                        error = when {
-                            !connected -> "Tessera isn't in ${spec.name}'s MCP config."
-                            !verified -> "The server entry is there, but ${spec.name}'s own test failed; see the log."
-                            else -> null
-                        },
-                    )
-                }
-                viewModelScope.launch { refreshDiagnostics() }
-            }.onFailure { e ->
-                setAgentError(id, e.message ?: "Connect failed")
-            }
-        }
-    }
-
-    private fun lastLine(text: String): String =
-        text.trim().lineSequence().lastOrNull { it.isNotBlank() } ?: "no output"
-
-    private fun updateAgent(id: String, change: (AgentInstallState) -> AgentInstallState) {
-        _agents.update { list -> list.map { if (it.id == id) change(it) else it } }
-    }
-
-    private fun appendAgentLog(id: String, text: String) {
-        if (text.isBlank()) return
-        updateAgent(id) { it.copy(log = trimLog(it.log + text)) }
-    }
-
-    private fun setAgentError(id: String, message: String) {
-        updateAgent(id) { it.copy(busy = false, error = message, installed = it.installed ?: false) }
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { container.diagnostics.recordFailure("Agent $id", message) }
-        }
-    }
 
     init {
         refresh()
@@ -854,53 +605,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             installState.collect { if (it == InstallState.Done) refresh() }
         }
-        // Destructive agent calls wait here until the dialog answers; closing the app denies.
-        container.agent.approvalHook = { request ->
-            _agentApproval.value = request
-            // The dialog is only visible with the launcher on screen; a notification brings it
-            // back when the call arrives while another app (or a terminal) is in front.
-            if (!MainActivity.resumed) notifyAgentApproval(request)
-            request.answer.await()
-            _agentApproval.value = null
-            cancelAgentApprovalNotification()
-        }
-    }
-
-    private fun notifyAgentApproval(request: ApprovalRequest) {
-        val app = getApplication<Application>()
-        val manager = app.getSystemService(NotificationManager::class.java) ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(AGENT_CHANNEL, "Agent", NotificationManager.IMPORTANCE_HIGH),
-            )
-        }
-        val open = PendingIntent.getActivity(
-            app, 0,
-            Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        @Suppress("DEPRECATION")
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(app, AGENT_CHANNEL)
-        } else {
-            Notification.Builder(app)
-        }
-        manager.notify(
-            AGENT_APPROVAL_ID,
-            builder
-                .setSmallIcon(app.applicationInfo.icon)
-                .setContentTitle("Approve ${request.title}?")
-                .setContentText("An agent wants to change this phone")
-                .setContentIntent(open)
-                .setAutoCancel(true)
-                .setPriority(Notification.PRIORITY_HIGH)
-                .build(),
-        )
-    }
-
-    private fun cancelAgentApprovalNotification() {
-        getApplication<Application>().getSystemService(NotificationManager::class.java)
-            ?.cancel(AGENT_APPROVAL_ID)
     }
 
     /** A Debian app that stopped, and what it said was missing; see [missingFor]. */
@@ -920,6 +624,9 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     fun missingFor(s: RunningSession): Missing? =
         if (s.running || s.endedBy != null || s.exitCode == 0 || s.terminal != null || s.app.flatpak != null) null
         else MissingPackages.find(s.output)
+
+    private fun lastLine(text: String): String =
+        text.trim().lineSequence().lastOrNull { it.isNotBlank() } ?: "no output"
 
     init {
         // Which of the launcher's programs the picked Droidspaces container has, for its menu
@@ -1392,9 +1099,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     fun allowShizuku() = Privilege.requestPermission()
 
     override fun onCleared() {
-        runCatching { container.agent.approvalHook = null }
-        _agentApproval.value?.answer?.complete(ApprovalDecision.DENY)
-        _agentApproval.value = null
         Privilege.stop()
         runCatching { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermission) }
         runCatching { rikka.shizuku.Shizuku.removeBinderReceivedListener(shizukuBinder) }

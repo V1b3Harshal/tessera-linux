@@ -15,6 +15,18 @@ import kotlinx.coroutines.runInterruptible
 import java.io.File
 import java.io.IOException
 
+/** What every agent installer, and most guides, assume a Linux system already has. */
+internal const val TOOLS_PACKAGES =
+    "curl ca-certificates git gnupg python3 python3-pip python3-venv wget unzip xz-utils less nano procps"
+
+/** The apt run shared by both engines; see [RootfsInstaller.installToolsProot]. */
+internal const val TOOLS_SCRIPT = "set -e\n" +
+    "export DEBIAN_FRONTEND=noninteractive\n" +
+    "apt-get update\n" +
+    "apt-get install -y --no-install-recommends " + TOOLS_PACKAGES + "\n" +
+    "apt-get clean\n" +
+    "rm -rf /var/lib/apt/lists/*\n"
+
 sealed interface InstallState {
     val running: Boolean get() = false
 
@@ -23,6 +35,8 @@ sealed interface InstallState {
     data class Downloading(val done: Long, val total: Long) : InstallState { override val running = true }
     data object Extracting : InstallState { override val running = true }
     data object Configuring : InstallState { override val running = true }
+    /** Installing curl, git and the other tools installers expect to already be there. */
+    data object InstallingTools : InstallState { override val running = true }
     data object Done : InstallState
     /** [output] is everything the failing step printed, for diagnostics; [message] is what the user sees. */
     data class Failed(val message: String, val output: String = "") : InstallState
@@ -38,6 +52,8 @@ class RootfsInstaller(
     private val scope: CoroutineScope,
     private val uid: Int,
     private val gid: Int,
+    /** Android's own DNS servers, for the tools install apt does; see [HostDns]. */
+    private val dns: () -> List<String> = { emptyList() },
 ) {
     private val _state = MutableStateFlow<InstallState>(InstallState.Idle)
     val state: StateFlow<InstallState> = _state
@@ -83,7 +99,11 @@ class RootfsInstaller(
         val (layer, tarball) = fetch(distro)
         _state.value = InstallState.Extracting
         val script = File(paths.cacheDir, "chroot-install.sh")
-        script.writeText(ChrootSetup.script(paths.chrootRootfs.path, tarball.path, "${distro.name} ${layer.digest}"))
+        script.writeText(
+            ChrootSetup.script(
+                paths.chrootRootfs.path, tarball.path, "${distro.name} ${layer.digest}", dns(),
+            ),
+        )
         runInterruptible {
             val proc = ProcessBuilder(su, "-c", "/system/bin/sh ${script.path}").redirectErrorStream(true).start()
             try {
@@ -116,10 +136,61 @@ class RootfsInstaller(
         }
 
         _state.value = InstallState.Configuring
-        RootfsSetup.configure(root, uid, gid)
+        RootfsSetup.configure(root, uid, gid, dns())
         FakeProc.write(paths.fakeProcDir)
+        _state.value = InstallState.InstallingTools
+        installToolsProot(root)
         File(root, ContainerPaths.INSTALLED_MARKER).writeText("${distro.name} ${layer.digest}\n")
         tarball.delete()
+    }
+
+    /**
+     * Installs curl, git, python3 and the rest of [TOOLS_PACKAGES] into a freshly extracted
+     * PRoot system. Debian's base image has none of them, and an installer that says
+     * "curl: command not found" is a dead end for a new user: do the apt step here, once.
+     */
+    private suspend fun installToolsProot(root: File) {
+        val tmp = File(paths.cacheDir, "install-tmp").apply { deleteRecursively(); mkdirs() }
+        val argv = buildList {
+            add(paths.proot.path)
+            add("--kill-on-exit")
+            add("--link2symlink")
+            add("--root-id")
+            add("--rootfs=${root.path}")
+            add("--cwd=/root")
+            add("--bind=/dev")
+            add("--bind=/proc")
+            add("--bind=/sys")
+            add("--bind=/dev/urandom:/dev/random")
+            add("--bind=${tmp.path}:/tmp")
+            add("/usr/bin/env")
+            add("-i")
+            add("HOME=/root")
+            add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            add("DEBIAN_FRONTEND=noninteractive")
+            add("/bin/sh")
+            add("-c")
+            add(TOOLS_SCRIPT)
+        }
+        val (output, code) = runInterruptible {
+            val proc = ProcessBuilder(argv)
+                .redirectErrorStream(true)
+                .apply { environment().putAll(paths.prootEnv()) }
+                .start()
+            try {
+                val lines = proc.inputStream.bufferedReader().readLines()
+                lines to proc.waitFor()
+            } finally {
+                proc.destroy()
+            }
+        }
+        if (code != 0) {
+            throw InstallFailure(
+                "Linux is unpacked, but installing curl and the other tools failed: " +
+                    (output.lastOrNull { it.isNotBlank() } ?: "exit $code"),
+                output.joinToString("\n"),
+            )
+        }
     }
 
     /** A program copied out of /system, and the arguments that run it as tar. */
@@ -202,7 +273,7 @@ internal fun prootErrors(output: List<String>): String {
  * and in a directory the app can't write itself.
  */
 object ChrootSetup {
-    fun script(root: String, tarball: String, marker: String): String = """
+    fun script(root: String, tarball: String, marker: String, dns: List<String> = emptyList()): String = """
         set -e
         R='$root'
         T="${'$'}R.partial"
@@ -212,7 +283,7 @@ object ChrootSetup {
         rm -rf "${'$'}T"; mkdir -p "${'$'}T"
         /system/bin/tar -xzf '$tarball' -C "${'$'}T"
         rm -f "${'$'}T/etc/resolv.conf" "${'$'}T/etc/hosts"
-        printf '%s' ${shellQuote(HostDns.resolvConf(emptyList()))} > "${'$'}T/etc/resolv.conf"
+        printf '%s' ${shellQuote(HostDns.resolvConf(dns))} > "${'$'}T/etc/resolv.conf"
         printf '127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n' > "${'$'}T/etc/hosts"
         # apt downloads as _apt, which isn't in Android's network groups.
         [ -d "${'$'}T/etc/apt/apt.conf.d" ] && echo 'APT::Sandbox::User "root";' > "${'$'}T/etc/apt/apt.conf.d/99launcher"
@@ -224,6 +295,18 @@ object ChrootSetup {
           grep -q "^${'$'}{g%%:*}:" "${'$'}T/etc/group" || echo "${'$'}{g%%:*}:x:${'$'}{g#*:}:" >> "${'$'}T/etc/group"
         done
         mkdir -p "${'$'}T/home/user" "${'$'}T/root"
+        # Tools every installer assumes are already there: Debian's base image has no curl,
+        # git or python3, and "command not found" is a dead end for a new user.
+        for d in dev proc sys; do mount -o bind "/${'$'}d" "${'$'}T/${'$'}d" 2>/dev/null || true; done
+        if ! chroot "${'$'}T" /usr/bin/env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive /bin/sh -c 'apt-get update && apt-get install -y --no-install-recommends $TOOLS_PACKAGES && apt-get clean && rm -rf /var/lib/apt/lists/*' > "${'$'}T.apt.log" 2>&1; then
+          for d in dev proc sys; do umount "${'$'}T/${'$'}d" 2>/dev/null || umount -l "${'$'}T/${'$'}d" 2>/dev/null || true; done
+          reason="${'$'}(tail -n 1 "${'$'}T.apt.log" 2>/dev/null)"
+          rm -f "${'$'}T.apt.log"
+          echo "Couldn't install curl and the other tools: ${'$'}{reason:-no output}"
+          exit 1
+        fi
+        for d in dev proc sys; do umount "${'$'}T/${'$'}d" 2>/dev/null || umount -l "${'$'}T/${'$'}d" 2>/dev/null || true; done
+        rm -f "${'$'}T.apt.log"
         echo '$marker' > "${'$'}T/${ContainerPaths.INSTALLED_MARKER}"
         mv "${'$'}T" "${'$'}R"
         echo "Installed at ${'$'}R"
@@ -265,12 +348,12 @@ object ChrootSetup {
 
 /** First-boot configuration of a freshly extracted rootfs. Plain file edits, no guest code runs. */
 object RootfsSetup {
-    fun configure(root: File, uid: Int, gid: Int) {
+    fun configure(root: File, uid: Int, gid: Int, dns: List<String> = emptyList()) {
         val etc = File(root, "etc").apply { mkdirs() }
 
         // Android has no /etc/resolv.conf, and image ones may be symlinks into /run. Automatic:
         // Android's own servers replace these as sessions start (HostDns).
-        replace(File(etc, "resolv.conf"), HostDns.resolvConf(emptyList()))
+        replace(File(etc, "resolv.conf"), HostDns.resolvConf(dns))
         replace(File(etc, "hosts"), "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n")
 
         // apt drops privileges to _apt for downloads, which PRoot's fake root can't do.

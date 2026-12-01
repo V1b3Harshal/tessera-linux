@@ -139,18 +139,16 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         "tessera.config",
         "tessera",
         "Read agent settings",
-        "Your own rules and switches: extra instructions, extra skill notes, disabled tools, and per-harness install toggles. The same files are editable from Tessera's Setup.",
+        "Your switches: extra skill notes and disabled tools. The same files are editable from Tessera's Setup.",
         objectSchema(JSONObject()),
         readOnly = true,
     ) { _, _ ->
         JSONObject()
             .put("config", bridge.config())
-            .put("instructions", bridge.userText("instructions.md"))
             .put("skill", bridge.userText("skill.md"))
             .put(
                 "files",
                 JSONObject()
-                    .put("instructions", File(bridge.dir, "instructions.md").path)
                     .put("skill", File(bridge.dir, "skill.md").path)
                     .put("config", File(bridge.dir, "config.json").path),
             )
@@ -160,29 +158,19 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         "tessera.configure",
         "tessera",
         "Change agent settings",
-        "Writes your rules, extra skill notes or switches. Only the fields you send change. `disabledTools` hides tools from every harness; `harnesses` turns install into a named harness off. Reconnect or reinstall to apply skill text.",
+        "Writes extra skill notes or switches. Only the fields you send change. `disabledTools` hides tools from every harness. Reconnect or reinstall to apply skill text.",
         objectSchema(
             JSONObject()
-                .put("instructions", stringProperty("Rules appended to Tessera's instructions. Empty clears them."))
                 .put("skill", stringProperty("Extra notes appended to the generated skill. Empty clears them."))
-                .put("disabledTools", stringProperty("JSON array of tool names to hide, e.g. [\"shell.device\"]."))
-                .put("harnesses", stringProperty("JSON object of harness id to true/false, e.g. {\"codex\":false}.")),
+                .put("disabledTools", stringProperty("JSON array of tool names to hide, e.g. [\"shell.device\"].")),
         ),
     ) { args, _ ->
-        if (args.has("instructions")) {
-            File(bridge.dir, "instructions.md").writeText(args.optString("instructions"))
-        }
         if (args.has("skill")) {
             File(bridge.dir, "skill.md").writeText(args.optString("skill"))
         }
-        if (args.has("disabledTools") || args.has("harnesses")) {
+        if (args.has("disabledTools")) {
             val config = bridge.config()
-            if (args.has("disabledTools")) {
-                config.put("disabledTools", JSONArray(args.optString("disabledTools")))
-            }
-            if (args.has("harnesses")) {
-                config.put("harnesses", JSONObject(args.optString("harnesses")))
-            }
+            config.put("disabledTools", JSONArray(args.optString("disabledTools")))
             File(bridge.dir, "config.json").writeText(config.toString(2))
         }
         // Connected MCP clients reload their list; skill text changes on the next install.
@@ -190,7 +178,6 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         JSONObject()
             .put("ok", true)
             .put("config", bridge.config())
-            .put("instructions", bridge.userText("instructions.md"))
             .put("skill", bridge.userText("skill.md"))
     }
 
@@ -309,17 +296,20 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         "sessions.stop",
         "sessions",
         "Stop a session",
-        "Ends a running app, as its card's Stop button does.",
+        "Ends a running app. The session is asked to stop first (SIGTERM) and killed after a couple of seconds if it hasn't exited; `force` kills it at once.",
         objectSchema(
-            JSONObject().put("id", stringProperty("The session id from sessions.list.")),
+            JSONObject()
+                .put("id", stringProperty("The session id from sessions.list."))
+                .put("force", booleanProperty("Kill immediately instead of asking the app to exit.", false)),
             required = listOf("id"),
         ),
         destructive = true,
     ) { args, _ ->
         val id = args.requireString("id")
         container.sessions.byId(id) ?: throw IllegalArgumentException("No session $id")
-        container.sessions.stop(id)
-        JSONObject().put("stopped", id)
+        val force = args.optBoolean("force", false)
+        container.sessions.stop(id, force = force)
+        JSONObject().put("stopped", id).put("force", force)
     }
 
     // ---- files ----------------------------------------------------------------------------
@@ -340,7 +330,9 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         if (!file.exists()) throw IllegalArgumentException("No such folder: ${file.path}")
         if (!file.isDirectory) throw IllegalArgumentException("Not a folder: ${file.path}")
         val limit = args.optInt("limit", 200).coerceIn(1, 2000)
-        val entries = file.listFiles().orEmpty()
+        // listFiles() is null when Android denies the read. Returning an empty listing here
+        // would look like an empty folder, so say what happened instead.
+        val entries = (file.listFiles() ?: throw IllegalStateException(storageDenied("read", file.path)))
             .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
         JSONObject()
             .put("path", file.path)
@@ -379,15 +371,22 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         val file = allowedFile(bridge, args.requireString("path"))
         if (!file.isFile) throw IllegalArgumentException("Not a file: ${file.path}")
         val max = args.optInt("maxBytes", 131_072).coerceIn(1, 8_000_000)
-        val bytes = file.inputStream().use { input ->
-            val buffer = ByteArray(max)
-            var read = 0
-            while (read < max) {
-                val n = input.read(buffer, read, max - read)
-                if (n < 0) break
-                read += n
+        val bytes = try {
+            file.inputStream().use { input ->
+                val buffer = ByteArray(max)
+                var read = 0
+                while (read < max) {
+                    val n = input.read(buffer, read, max - read)
+                    if (n < 0) break
+                    read += n
+                }
+                buffer.copyOf(read)
             }
-            buffer.copyOf(read)
+        } catch (e: java.io.IOException) {
+            throw IllegalStateException(
+                if (!file.canRead()) storageDenied("read", file.path)
+                else "Couldn't read ${file.path}: ${e.message}",
+            )
         }
         val base64 = args.optBoolean("base64", false)
         JSONObject()
@@ -417,12 +416,18 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         destructive = true,
     ) { args, _ ->
         val file = allowedFile(bridge, args.requireString("path"))
-        val content = args.requireString("content")
+        // An empty string is content, not a missing argument: it truncates the file.
+        val content = if (args.has("content")) args.optString("content")
+        else throw IllegalArgumentException("content is required")
         val bytes = if (args.optBoolean("base64", false)) Base64.decode(content, Base64.DEFAULT)
         else content.toByteArray()
         withContext(Dispatchers.IO) {
-            file.parentFile?.mkdirs()
-            if (args.optBoolean("append", false)) file.appendBytes(bytes) else file.writeBytes(bytes)
+            try {
+                file.parentFile?.mkdirs()
+                if (args.optBoolean("append", false)) file.appendBytes(bytes) else file.writeBytes(bytes)
+            } catch (e: java.io.IOException) {
+                throw IllegalStateException(storageDenied("write", file.path))
+            }
         }
         JSONObject().put("path", file.path).put("bytes", bytes.size)
     }
@@ -732,10 +737,10 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         "shortcuts.save",
         "shortcuts",
         "Add or change a launcher icon",
-        "Puts a command on the launcher as its own icon, or edits one. Use this after installing something in a terminal (npm, bun, curl, brew, pnpm, …): pass the executable as `command`. Omit `id` to add a new icon; pass one from shortcuts.list to change it.",
+        "Puts a command on the launcher as its own icon, or edits one. Use this after installing something in a terminal (npm, bun, curl, brew, pnpm, …): pass the executable as `command`. Omit `id` to add a new icon; its id is derived from the name (\"Probe\" becomes \"probe\"). Pass an id from shortcuts.list to change that shortcut; an unknown id adds a shortcut with that id.",
         objectSchema(
             JSONObject()
-                .put("id", stringProperty("Shortcut id to change. Omit to add a new one."))
+                .put("id", stringProperty("Shortcut id to change, or the id for a new shortcut. Omit to derive it from the name."))
                 .put("name", stringProperty("Name shown under the icon."))
                 .put("command", stringProperty("Shell command to run, e.g. `bun` or `'/opt/app/run'`."))
                 .put("window", booleanProperty("Run in a window with a display (a GUI program) instead of a terminal.", false))
@@ -750,14 +755,14 @@ internal fun registerAgentTools(bridge: AgentBridge) {
     ) { args, _ ->
         val id = args.optionalString("id")
         val existing = id?.let { wanted -> container.shortcuts.shortcuts.value.firstOrNull { it.id == wanted } }
-        if (id != null && existing == null) throw IllegalArgumentException("No shortcut '$id'; call shortcuts.list")
         val name = args.optionalString("name") ?: existing?.name ?: throw IllegalArgumentException("name is required")
         val command = args.optionalString("command") ?: existing?.command ?: throw IllegalArgumentException("command is required")
         val packages = args.optString("packages").takeIf { it.isNotBlank() }
             ?.let { text -> JSONArray(text).let { array -> (0 until array.length()).map { array.getString(it) } } }
             ?: existing?.packages ?: emptyList()
         val shortcut = Shortcut(
-            id = existing?.id.orEmpty(),
+            // An unknown id is the new shortcut's id, so a guess creates instead of failing.
+            id = existing?.id ?: id.orEmpty(),
             name = name,
             command = command,
             window = if (args.has("window")) args.optBoolean("window") else existing?.window ?: false,
@@ -860,6 +865,11 @@ private fun allowedFile(bridge: AgentBridge, path: String): File {
     if (!allowed) throw IllegalArgumentException("Outside shared storage: $path")
     return canonical
 }
+
+/** One message for a denied shared-storage call, saying where access is granted. */
+private fun storageDenied(action: String, path: String): String =
+    "storage_permission_denied: Tessera can't $action $path. " +
+        "Grant storage access in Settings › Apps › Tessera › Permissions › Files and media."
 
 private const val CHANNEL = "agent"
 private val NOTIFICATION_ID = java.util.concurrent.atomic.AtomicInteger(4100)

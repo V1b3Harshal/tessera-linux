@@ -54,6 +54,8 @@ data class ReadinessInput(
     val shizuku: String,
     val agentEnabled: Boolean,
     val toolCount: Int,
+    /** Whether the app may read /sdcard, which the agent `files.*` tools use; null = not checked. */
+    val storageAccess: Boolean? = null,
     val network: Boolean?,
     val snapshotError: String?,
     val agents: List<AgentSummary>,
@@ -188,6 +190,17 @@ object Readiness {
                     if (input.linuxInstalled) "Bash is part of the Linux system."
                     else "Install Linux in Setup before opening a terminal.",
                 ),
+            )
+            add(
+                when (input.storageAccess) {
+                    true -> ReadinessCheck("storage", "Storage access", CheckState.OK, "Shared storage is readable; the agent file tools work.")
+                    false -> ReadinessCheck(
+                        "storage", "Storage access", CheckState.WARN,
+                        "Tessera can't read /sdcard, so the agent `files.*` tools will fail. " +
+                            "Grant storage access in Settings › Apps › Tessera › Permissions.",
+                    )
+                    null -> ReadinessCheck("storage", "Storage access", CheckState.UNKNOWN, "Not checked.")
+                },
             )
             add(
                 when (input.network) {

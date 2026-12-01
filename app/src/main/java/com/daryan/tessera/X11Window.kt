@@ -138,6 +138,8 @@ class X11Window : MainActivity.MainActivityTagged() {
                         // A desktop has its own taskbar under the window panel.
                         if (session?.app?.desktop == true) DesktopShell(desktopActions)
                         X11Overlay(session = session, actions = actions)
+                        // Agent prompts belong over the Linux window, not in the launcher.
+                        com.daryan.tessera.ui.AgentApprovalHost(container.agent.approvals)
                     }
                 }
             }

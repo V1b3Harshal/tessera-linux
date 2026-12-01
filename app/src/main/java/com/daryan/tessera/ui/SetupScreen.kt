@@ -104,11 +104,6 @@ fun SetupScreen(
     readiness: com.daryan.tessera.container.ReadinessSnapshot? = null,
     diagnosticsStatus: com.daryan.tessera.LauncherViewModel.DiagnosticsStatus = com.daryan.tessera.LauncherViewModel.DiagnosticsStatus(),
     onRefreshDiagnostics: () -> Unit = {},
-    /** Coding agents: whether each is installed, connected, and the log of the last action. */
-    agents: List<com.daryan.tessera.agent.AgentInstallState> = emptyList(),
-    onInstallAgent: (String) -> Unit = {},
-    onConnectAgent: (String) -> Unit = {},
-    onRefreshAgents: () -> Unit = {},
     /** Opens the tool-by-tool allow/ask/deny policy for agents. */
     onAgentPermissions: () -> Unit = {},
     onShowIntro: () -> Unit,
@@ -206,17 +201,16 @@ fun SetupScreen(
             val agent = (context.applicationContext as? com.daryan.tessera.LauncherApplication)
                 ?.container?.agent
             var on by remember { mutableStateOf(com.daryan.tessera.agent.AgentBridge.enabled(context)) }
-            var editing by remember { mutableStateOf(false) }
             SetupItem(
                 state = if (on) ItemState.Done else ItemState.Todo,
                 title = "Agents (MCP)",
                 body = buildString {
-                    append("Any harness in Linux (OpenCode, Claude Code, Hermes, Codex, or your own) ")
+                    append("Any MCP-capable harness in Linux ") 
                     append("gets Tessera's tools at /run/tessera/tessera-mcp: launch apps, read sessions ")
                     append("and files, run shell as root or adb, and use Labs.")
                     append("\n${agent?.registry?.size ?: 0} tools, revision ${agent?.registry?.revision() ?: "-"}.")
-                    append("\nYour rules live in /run/tessera/instructions.md, skill.md and config.json ")
-                    append("(~/.tessera links to them), editable here or from inside Linux.")
+                    append("\nTessera adds no rules of its own beyond how to use these tools: ")
+                    append("your agent's rules stay in that agent's own settings.")
                 },
             ) {
                 Spacer(Modifier.height(8.dp))
@@ -233,11 +227,7 @@ fun SetupScreen(
                     Text(if (on) "On" else "Off")
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onAgentPermissions) { Text("Permissions") }
-                    TextButton(onClick = { editing = true }) { Text("Agent rules") }
                 }
-            }
-            if (editing) {
-                AgentRulesDialog(context) { editing = false }
             }
         }
 
@@ -294,40 +284,7 @@ fun SetupScreen(
         }
 
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 8.dp, end = 4.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Coding agents", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        if (agents.isEmpty()) "Checking…"
-                        else "${agents.count { it.installed == true }} of ${agents.size} installed",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                TextButton(onClick = onRefreshAgents) {
-                    Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Check")
-                }
-            }
-        }
-
-        items(agents, key = { it.id }) { agent ->
-            AgentCard(agent, onInstallAgent, onConnectAgent)
-        }
-
-        item {
-            Text(
-                "Install once here, then open the agent from its tile; tiles never download anything. " +
-                    "Detected means its folder is there, connected means Tessera's MCP server is registered " +
-                    "with it, and Hermes also has to pass `hermes mcp test tessera`.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
+            AgentConnectCard()
         }
 
         if (status == null) {
@@ -834,45 +791,6 @@ private fun DroidspacesContainerItem(status: HostStatus, actions: DroidspacesAct
 }
 
 @Composable
-private fun AgentRulesDialog(context: Context, onClose: () -> Unit) {
-    val agent = (context.applicationContext as? com.daryan.tessera.LauncherApplication)
-        ?.container?.agent
-    val file = agent?.let { File(it.dir, "instructions.md") }
-    var text by remember { mutableStateOf(file?.takeIf { it.exists() }?.readText().orEmpty()) }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Agent rules") },
-        text = {
-            Column {
-                Text(
-                    "Added to Tessera's instructions for every agent, after its own. The same file " +
-                        "is /run/tessera/instructions.md in Linux (~/.tessera/instructions.md), so " +
-                        "an agent can edit it too. New sessions see changes.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 6,
-                    maxLines = 14,
-                    placeholder = { Text("e.g. Ask before installing packages. Prefer Firefox for browsing.") },
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                file?.let { runCatching { it.writeText(text) } }
-                onClose()
-            }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
-    )
-}
-
-@Composable
 private fun SetupItem(
     state: ItemState,
     title: String,
@@ -923,6 +841,7 @@ private fun InstallControls(
                 "Downloading ${install.done / 1_000_000} of ${install.total / 1_000_000} MB"
             InstallState.Extracting -> "Unpacking files"
             InstallState.Configuring -> "Setting up"
+            InstallState.InstallingTools -> "Installing curl, git and Python"
             else -> ""
         }
         Text(label, style = MaterialTheme.typography.labelLarge)
@@ -945,215 +864,55 @@ private fun InstallControls(
     }
 }
 
+/**
+ * The whole of Setup's agent story: install an agent in a terminal, then point its own MCP
+ * settings at this one command. There is no harness list and no install button: Tessera can't
+ * know which harness exists or where a future one keeps its config, and doesn't need to.
+ */
 @Composable
-private fun AgentCard(
-    agent: com.daryan.tessera.agent.AgentInstallState,
-    onInstall: (String) -> Unit,
-    onConnect: (String) -> Unit,
-) {
+private fun AgentConnectCard() {
     val context = LocalContext.current
     val c = MaterialTheme.colorScheme
-    var confirmInstall by remember(agent.id) { mutableStateOf(false) }
-    var showDetails by remember(agent.id) { mutableStateOf(false) }
-    var showLog by remember(agent.id) { mutableStateOf(false) }
-    val hasDetails = listOf(agent.version, agent.path, agent.home, agent.provider, agent.verifyError)
-        .any { !it.isNullOrBlank() }
-    val statusColor = when {
-        agent.error != null -> c.error
-        agent.connected -> c.primary
-        else -> c.onSurfaceVariant
-    }
+    var copied by remember { mutableStateOf(false) }
     Surface(
         shape = MaterialTheme.shapes.extraLarge,
         color = c.surfaceContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AgentBadge(agent)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(agent.name, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        agentStatus(agent),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = statusColor,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                when {
-                    agent.busy -> Unit
-                    agent.installed == true -> FilledTonalButton(onClick = { onConnect(agent.id) }) {
-                        Text(if (agent.connected) "Reconnect" else "Connect")
-                    }
-                    else -> Button(onClick = { confirmInstall = true }) { Text("Install") }
-                }
-            }
-
-            if (agent.busy) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            agent.phase ?: "Working…",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (agent.startedAt > 0) {
-                            Text(
-                                elapsedSince(agent.startedAt),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = c.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text(
-                        "A phone install can take 10–20 minutes. The log fills in as each step finishes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.onSurfaceVariant,
-                    )
-                }
-            }
-
-            agent.error?.let { message ->
-                Surface(color = c.errorContainer, shape = MaterialTheme.shapes.medium) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(message, style = MaterialTheme.typography.bodySmall, color = c.onErrorContainer)
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = {
-                                if (agent.installed == true) onConnect(agent.id) else confirmInstall = true
-                            }) { Text("Retry") }
-                            TextButton(onClick = {
-                                context.getSystemService(ClipboardManager::class.java)
-                                    .setPrimaryClip(ClipData.newPlainText("${agent.name} error", message))
-                            }) { Text("Copy error") }
-                        }
-                    }
-                }
-            }
-
-            if (hasDetails || agent.log.isNotBlank()) {
-                TextButton(onClick = { showDetails = !showDetails }) {
-                    Text(if (showDetails) "Hide details" else "Details")
-                }
-                if (showDetails) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AgentDetail("Version", agent.version)
-                        AgentDetail("Location", agent.path)
-                        AgentDetail("Home", agent.home)
-                        AgentDetail("Provider", agent.provider)
-                        AgentDetail(
-                            "Verification",
-                            agent.verifyError ?: if (agent.verified) "Passed" else null,
-                        )
-                        if (agent.log.isNotBlank()) {
-                            TextButton(onClick = { showLog = !showLog }) {
-                                Text(if (showLog) "Hide install log" else "Install log")
-                            }
-                            if (showLog) {
-                                Text(
-                                    agent.log,
-                                    fontFamily = FontFamily.Monospace,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 220.dp)
-                                        .verticalScroll(rememberScrollState())
-                                        .clip(MaterialTheme.shapes.medium)
-                                        .background(c.surfaceContainerHighest)
-                                        .padding(10.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if (confirmInstall) {
-        AlertDialog(
-            onDismissRequest = { confirmInstall = false },
-            title = { Text("Install ${agent.name}?") },
-            text = {
-                Text(
-                    "This downloads and runs ${agent.name}'s official installer inside Linux, as your Linux user. " +
-                        "It needs a network connection, and its packages are installed with apt (root is asked for in chroot mode).",
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Connect an agent", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Install any agent in a Terminal the normal Linux way: `npm i -g …`, `curl … | bash`, " +
+                    "`pip install …`, or whatever its own instructions say. Then open that agent's MCP " +
+                    "settings and add a stdio server named `tessera`. The agent starts this command " +
+                    "itself; you never type it:",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                com.daryan.tessera.agent.MCP_SERVER,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(c.surfaceContainerHighest)
+                    .padding(12.dp),
+            )
+            FilledTonalButton(onClick = {
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
+                    ClipData.newPlainText("Tessera MCP server", com.daryan.tessera.agent.MCP_SERVER),
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmInstall = false
-                    onInstall(agent.id)
-                }) { Text("Install") }
-            },
-            dismissButton = { TextButton(onClick = { confirmInstall = false }) { Text("Cancel") } },
-        )
-    }
-}
-
-/** One line for the card: what the user has to do next, not every flag at once. */
-private fun agentStatus(agent: com.daryan.tessera.agent.AgentInstallState): String = when {
-    agent.busy -> "Working…"
-    agent.error != null -> "Needs attention"
-    agent.connected && agent.verified -> "Connected and verified"
-    agent.connected -> "Connected"
-    agent.installed == true -> "Installed, not connected"
-    agent.detected -> "Found in Linux, not set up"
-    agent.installed == false -> "Not installed"
-    else -> "Waiting for Linux"
-}
-
-@Composable
-private fun AgentBadge(agent: com.daryan.tessera.agent.AgentInstallState) {
-    val c = MaterialTheme.colorScheme
-    val (bg, fg) = when {
-        agent.error != null -> c.errorContainer to c.onErrorContainer
-        agent.busy -> c.surfaceContainerHighest to c.onSurfaceVariant
-        agent.installed == true -> c.tertiaryContainer to c.onTertiaryContainer
-        else -> c.surfaceContainerHighest to c.onSurfaceVariant
-    }
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier.size(40.dp).clip(MaterialShapes.Circle.toShape()).background(bg),
-    ) {
-        when {
-            agent.busy -> ContainedLoadingIndicator(Modifier.size(22.dp))
-            agent.error != null -> Icon(Icons.Rounded.Warning, null, Modifier.size(20.dp), tint = fg)
-            agent.installed == true -> Icon(Icons.Rounded.Check, null, tint = fg)
-            else -> Icon(Icons.Rounded.Add, null, tint = fg)
+                copied = true
+            }) { Text(if (copied) "Copied" else "Copy command") }
+            Text(
+                "The server gets its tools, instructions and skill from Tessera over a socket. MCP is " +
+                    "a standard, so every MCP-capable harness works, including one released after this " +
+                    "app; only where each harness keeps its server list differs. Tessera never installs, " +
+                    "updates or removes agents.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.onSurfaceVariant,
+            )
         }
-    }
-}
-
-@Composable
-private fun AgentDetail(label: String, value: String?) {
-    if (value.isNullOrBlank()) return
-    Row {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(92.dp),
-        )
-        Text(value, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-    }
-}
-
-/** How long the current install or connect has run, ticking while it does. */
-@Composable
-private fun elapsedSince(startedAt: Long): String {
-    var now by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(startedAt) {
-        while (startedAt > 0) {
-            now = System.currentTimeMillis()
-            kotlinx.coroutines.delay(1_000)
-        }
-    }
-    val seconds = ((now - startedAt) / 1000).coerceAtLeast(0)
-    return if (seconds >= 3600) {
-        "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
-    } else {
-        "%d:%02d".format(seconds / 60, seconds % 60)
     }
 }
 

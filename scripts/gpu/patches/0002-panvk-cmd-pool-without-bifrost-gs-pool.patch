@@ -1,0 +1,37 @@
+# PanVK command pool: drop the Bifrost GS pool from the count.
+#
+# The layer's csf-v11 series (226-command-pool-auto-trim-on-flags-0-reset)
+# accounts for a `gs_bo_pool` that only exists once the optional jm-v7 WIP
+# series adds Bifrost geometry-shader emulation.  With the pinned Mesa and the
+# g615-v11-csf profile the member is absent, so the layer alone does not
+# compile; keep the pool list to the CSF pools.
+#
+# Applied after the layer series by scripts/gpu/build-panvk.sh, before
+# 0001-wsi-x11-raw-fd-modifier.patch.
+diff --git a/src/panfrost/vulkan/panvk_cmd_pool.c b/src/panfrost/vulkan/panvk_cmd_pool.c
+index 7306fe8..c7f69ae 100644
+--- a/src/panfrost/vulkan/panvk_cmd_pool.c
++++ b/src/panfrost/vulkan/panvk_cmd_pool.c
+@@ -127,7 +127,9 @@ panvk_cmd_pool_autotrim_enabled(struct panvk_device *dev)
+    return v && pan_arch(pdev->kmod.dev->props.gpu_id) >= 10;
+ }
+ 
+-#define PANVK_CMD_POOL_BO_POOLS 6
++/* The Bifrost geometry-shader emulation pool (gs_bo_pool) only exists in the
++ * optional jm-v7 WIP series, which this layer base does not carry. */
++#define PANVK_CMD_POOL_BO_POOLS 5
+ 
+ /* csf-v11 231: 226 kept only what the last reset gave back (+25%), so a pool
+  * whose recordings vary in size freed BOs at a light reset and allocated
+@@ -154,9 +156,8 @@ panvk_cmd_pool_bo_pools(struct panvk_cmd_pool *pool,
+    out[0] = &pool->cs_bo_pool;
+    out[1] = &pool->desc_bo_pool;
+    out[2] = &pool->varying_bo_pool;
+-   out[3] = &pool->gs_bo_pool;
+-   out[4] = &pool->tls_bo_pool;
+-   out[5] = &pool->tls_big_bo_pool;
++   out[3] = &pool->tls_bo_pool;
++   out[4] = &pool->tls_big_bo_pool;
+ }
+ 
+ static void

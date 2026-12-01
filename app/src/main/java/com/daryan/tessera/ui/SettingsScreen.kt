@@ -128,6 +128,10 @@ fun SettingsScreen(
     onOpenUpdate: () -> Unit,
     onIntro: () -> Unit,
     onAbout: () -> Unit,
+    /** The broad switch for tools that change the phone, and their per-tool page. */
+    agentAllowAll: Boolean,
+    onAgentAllowAll: (Boolean) -> Unit,
+    onAgentPermissions: () -> Unit,
     onClose: () -> Unit,
 ) {
     val back = rememberBackSwipe(onBack = onClose)
@@ -284,6 +288,20 @@ fun SettingsScreen(
                     })
                 }
                 Row(Icons.Rounded.Add, "New tab", "Your own group of apps, next to the category tabs", onClick = onAddTab)
+            }
+
+            Group("Agents") {
+                Row(
+                    LauncherIcons.Terminal, "Allow every destructive tool",
+                    if (agentAllowAll) "On: every tool that changes this phone runs without asking"
+                    else "Off: a tool that changes the phone asks before it runs",
+                    action = { androidx.compose.material3.Switch(checked = agentAllowAll, onCheckedChange = onAgentAllowAll) },
+                )
+                Row(
+                    LauncherIcons.Code, "Agent permissions",
+                    "Which tools ask, which are allowed and which are blocked, one by one",
+                    onClick = onAgentPermissions,
+                )
             }
 
             Group("Store and installs") {

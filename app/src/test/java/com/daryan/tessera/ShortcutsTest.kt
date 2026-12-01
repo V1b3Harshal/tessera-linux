@@ -15,7 +15,7 @@ class ShortcutsTest {
     @get:Rule val tmp = TemporaryFolder()
 
     @Test fun `shortcuts become valid launcher apps`() {
-        val m = Shortcut.CLAUDE_CODE.toManifest()
+        val m = Shortcut("claude-code", "Claude Code", "claude").toManifest()
         assertEquals(emptyList<String>(), m.validate())
         assertEquals(listOf("/bin/bash", "-lc"), m.exec.take(2))
         assertTrue(Shortcut.isShortcut(m))
@@ -56,35 +56,35 @@ class ShortcutsTest {
         assertEquals(1, drive.permissions.filesystem.count { it.path == sd })
     }
 
-    @Test fun `store starts with the built-in agents and persists edits`() {
+    @Test fun `a new store starts empty and persists edits`() {
         val file = File(tmp.root, "shortcuts.json")
         val store = ShortcutStore(file)
-        assertEquals(listOf("claude-code", "opencode", "hermes"), store.shortcuts.value.map { it.id })
-        assertTrue(store.shortcuts.value.all { it.toManifest().validate().isEmpty() })
+        assertEquals(emptyList<String>(), store.shortcuts.value.map { it.id })
         store.save(Shortcut("up", "Update", "sudo apt update"))
-        store.delete("claude-code")
-        assertEquals(listOf("opencode", "hermes", "up"), ShortcutStore(file).shortcuts.value.map { it.id })
+        assertEquals(listOf("up"), ShortcutStore(file).shortcuts.value.map { it.id })
+        store.delete("up")
+        assertEquals(emptyList<String>(), ShortcutStore(file).shortcuts.value.map { it.id })
     }
 
-    @Test fun `built-in agents launch only and never install on open`() {
-        val builtIns = Shortcut.DEFAULTS.filter { it.id in setOf("claude-code", "opencode", "hermes") }
-        assertEquals(3, builtIns.size)
-        builtIns.forEach { s ->
-            assertFalse("${s.name} still downloads on launch", "install.sh" in s.command || "/install" in s.command)
-            assertEquals(Shortcut.SOURCE_BUILT_IN, s.source)
-            assertTrue(s.provides.isNotBlank())
-            assertTrue("${s.name} should point at Setup", "Setup" in s.command)
-        }
-    }
-
-    @Test fun `a stored built-in that still installs is migrated to launch only`() {
+    @Test fun `old agent tiles are removed and edited ones kept`() {
         val file = File(tmp.root, "shortcuts.json")
         val store = ShortcutStore(file)
-        store.save(Shortcut("hermes", "Hermes Agent", "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"))
-        val reloaded = ShortcutStore(file).shortcuts.value.first { it.id == "hermes" }
-        assertFalse(reloaded.command, "install.sh" in reloaded.command)
-        assertEquals("hermes", reloaded.provides)
-        assertEquals(Shortcut.SOURCE_BUILT_IN, reloaded.source)
+        store.save(
+            Shortcut(
+                "hermes", "Hermes Agent",
+                "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+                source = Shortcut.SOURCE_BUILT_IN,
+            ),
+        )
+        store.save(
+            Shortcut(
+                "opencode", "My OpenCode", "exec opencode --model x",
+                source = Shortcut.SOURCE_BUILT_IN,
+            ),
+        )
+        val reloaded = ShortcutStore(file).shortcuts.value
+        assertEquals(listOf("opencode"), reloaded.map { it.id })
+        assertEquals(Shortcut.SOURCE_USER, reloaded.single().source)
     }
 
     @Test fun `discovered programs get a stable id and provenance`() {
@@ -104,22 +104,6 @@ class ShortcutsTest {
         assertEquals(1, stored.size)
         assertEquals("changed", stored.single().description)
         assertEquals(Shortcut.SOURCE_DISCOVERED, stored.single().source)
-    }
-
-    @Test fun `a discovered duplicate of a built-in is dropped and stays dropped`() {
-        val file = File(tmp.root, "shortcuts.json")
-        val store = ShortcutStore(file)
-        val path = "/home/user/.local/bin/hermes"
-        val duplicate = Shortcut(
-            Shortcut.idForPath(path), "hermes", "'$path'",
-            source = Shortcut.SOURCE_DISCOVERED, provides = "hermes",
-        )
-        store.save(duplicate)
-        val names = ShortcutStore(file).shortcuts.value.map { it.name }
-        assertEquals(1, names.count { it == "Hermes Agent" })
-        assertFalse("hermes" in names)
-        // The file itself was rewritten, so the duplicate doesn't come back on the next start.
-        assertFalse(duplicate.id in file.readText())
     }
 
     @Test fun `one tile per executable among discovered programs`() {

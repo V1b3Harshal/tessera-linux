@@ -46,14 +46,20 @@ class AgentPermissions(private val file: File) {
     private val lock = Any()
     private val session = linkedSetOf<String>()
 
-    fun allowAll(): Boolean = read().getProperty(KEY_ALLOW_ALL)?.toBooleanStrictOrNull() ?: false
-
-    fun setAllowAll(value: Boolean) = update { it.setProperty(KEY_ALLOW_ALL, value.toString()) }
+    init {
+        // The old "allow every destructive tool" flag is now written per tool; drop the leftover.
+        if (read().containsKey(KEY_ALLOW_ALL)) update { it.remove(KEY_ALLOW_ALL) }
+    }
 
     fun access(tool: String): ToolAccess = ToolAccess.from(read().getProperty("$TOOL_PREFIX$tool"))
 
     fun setAccess(tool: String, access: ToolAccess) =
         update { it.setProperty("$TOOL_PREFIX$tool", access.name.lowercase()) }
+
+    /** The same answer for every destructive tool, written out so each row shows it. */
+    fun setAll(tools: Collection<String>, access: ToolAccess) = update { properties ->
+        tools.forEach { properties.setProperty("$TOOL_PREFIX$it", access.name.lowercase()) }
+    }
 
     fun grantSession(tool: String) {
         synchronized(lock) { session.add(tool) }
@@ -61,14 +67,21 @@ class AgentPermissions(private val file: File) {
 
     fun isGrantedForSession(tool: String): Boolean = synchronized(lock) { tool in session }
 
+    fun clearSessionGrant(tool: String) {
+        synchronized(lock) { session.remove(tool) }
+    }
+
     fun sessionGrants(): Set<String> = synchronized(lock) { session.toSet() }
 
     fun clearSession() {
         synchronized(lock) { session.clear() }
     }
 
-    /** Puts every tool back to Ask and turns "allow all" off. */
-    fun reset() = update { it.clear() }
+    /** Forgets every per-tool answer and every session grant. */
+    fun reset() {
+        update { it.clear() }
+        clearSession()
+    }
 
     private fun read(): Properties = Properties().also { properties ->
         runCatching { if (file.exists()) file.inputStream().use(properties::load) }

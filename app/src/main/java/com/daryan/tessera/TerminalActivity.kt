@@ -40,12 +40,17 @@ class TerminalActivity : ComponentActivity() {
                     LaunchedEffect(Unit) { finishAndRemoveTask() }
                 } else {
                     LaunchedEffect(session.session.id) { brandForRecents(this@TerminalActivity, session, container) }
-                    TerminalScreen(
-                        session = session,
-                        onBack = { moveTaskToBack(true) },
-                        onStop = { container.sessions.stop(session.session.id) },
-                        setScreenListener = container.sessions::setScreenListener,
-                    )
+                    androidx.compose.foundation.layout.Box {
+                        TerminalScreen(
+                            session = session,
+                            onBack = { moveTaskToBack(true) },
+                            onStop = { container.sessions.stop(session.session.id) },
+                            setScreenListener = container.sessions::setScreenListener,
+                        )
+                        // A destructive agent call waits here rather than in the launcher, so
+                        // answering it leaves the user in this terminal.
+                        com.daryan.tessera.ui.AgentApprovalHost(container.agent.approvals)
+                    }
                 }
             }
         }

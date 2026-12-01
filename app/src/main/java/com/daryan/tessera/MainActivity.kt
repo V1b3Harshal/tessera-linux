@@ -3,22 +3,32 @@
 
 package com.daryan.tessera
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import com.daryan.tessera.files.SharedIn
 import com.daryan.tessera.ui.LauncherApp
 import com.daryan.tessera.ui.theme.LauncherTheme
 
 class MainActivity : ComponentActivity() {
+    /** Storage access the agent-facing `files.*` tools need; asked on first run, never assumed. */
+    private val storageAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // Not again when the activity is recreated with the intent that already started the app.
-        if (savedInstanceState == null) handleLaunch(intent)
+        if (savedInstanceState == null) {
+            handleLaunch(intent)
+            requestStorageAccess()
+        }
         setContent {
             LauncherTheme(systemBars = true) {
                 LauncherApp()
@@ -39,6 +49,22 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleLaunch(intent)
+    }
+
+    /**
+     * Asks for shared-storage access the first time the launcher opens. Tessera targets SDK 28,
+     * so READ_EXTERNAL_STORAGE alone covers /sdcard; without it the agent `files.*` tools can
+     * only fail, and `tessera.state` now says so instead of reporting everything healthy.
+     */
+    private fun requestStorageAccess() {
+        val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        if (permissions.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
+            runCatching { storageAccess.launch(permissions) }
+        }
     }
 
     private fun handleLaunch(intent: Intent?) {

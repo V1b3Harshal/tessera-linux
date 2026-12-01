@@ -63,11 +63,10 @@ class AgentBridge(
     val permissions = AgentPermissions(File(dir, "agent-permissions.json"))
 
     /**
-     * Shows one approval prompt and waits for the answer. The view model sets it while the UI
-     * exists; without one a destructive call is refused rather than run unasked.
+     * Destructive calls waiting on the user. App-scoped, so a prompt shows in whichever screen
+     * is in front and answering it does not depend on the launcher being alive.
      */
-    @Volatile
-    var approvalHook: (suspend (ApprovalRequest) -> Unit)? = null
+    val approvals = AgentApprovals(context, permissions)
 
     /**
      * Launches an app with the UI's full pipeline (drives, USB, phone adb). The view model sets
@@ -237,19 +236,22 @@ class AgentBridge(
             ToolAccess.ALLOW -> return null
             ToolAccess.ASK -> Unit
         }
-        if (permissions.allowAll() || permissions.isGrantedForSession(tool.name)) return null
-        val hook = approvalHook
-            ?: return "Open Tessera to approve ${tool.name}; it changes the phone"
+        if (permissions.isGrantedForSession(tool.name)) return null
         val request = ApprovalRequest(
             id = APPROVALS.incrementAndGet().toLong(),
             tool = tool.name,
             title = tool.title,
             description = tool.description,
-            arguments = arguments.toString(2),
+            // JSONObject escapes "/" as "\/"; a path reads better as it was written.
+            arguments = arguments.toString(2).replace("\\/", "/"),
             sessionId = session,
         )
-        hook(request)
-        val decision = withTimeoutOrNull(APPROVAL_TIMEOUT_MS) { request.answer.await() }
+        approvals.ask(request)
+        val decision = try {
+            withTimeoutOrNull(APPROVAL_TIMEOUT_MS) { request.answer.await() }
+        } finally {
+            approvals.done(request)
+        }
         return when (decision) {
             ApprovalDecision.ONCE -> null
             ApprovalDecision.SESSION -> {
@@ -271,7 +273,7 @@ class AgentBridge(
         .put("guestDir", ContainerPaths.AGENT_GUEST)
         .put("tools", registry.toolsJson(disabledTools()))
         .put("resources", resources())
-        .put("instructions", registry.instructions(userText(INSTRUCTIONS), disabledTools()))
+        .put("instructions", registry.instructions(disabled = disabledTools()))
         .put("config", config())
         .put("state", stateText().take(MAX_STATE))
 
@@ -331,7 +333,7 @@ class AgentBridge(
         (0 until array.length()).map { array.getString(it) }.toSet()
     }.getOrDefault(emptySet())
 
-    /** Text the user wrote, with the template's HTML comments removed. */
+    /** Text the user wrote into one of the agent files, with template comments removed. */
     fun userText(name: String): String = runCatching {
         File(dir, name).readText()
             .replace(Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL), "")
@@ -340,22 +342,21 @@ class AgentBridge(
 
     private fun ensureUserFiles() {
         runCatching {
-            File(dir, INSTRUCTIONS).takeIf { !it.exists() }?.writeText(
-                """
-                <!-- Your rules for every agent. This text is appended to Tessera's own
-                     instructions, and both this file and the agents can edit it. It lives at
-                     /run/tessera/instructions.md inside Linux, and ~/.tessera/instructions.md
-                     links to it. Delete the comment when you add text; an empty file adds nothing. -->
-                """.trimIndent() + "\n",
-            )
+            // User rules moved into each harness's own settings; drop the old Tessera copy.
+            File(dir, "instructions.md").delete()
             File(dir, CONFIG).takeIf { !it.exists() }?.writeText(
                 """
                 {
-                  "disabledTools": [],
-                  "harnesses": {}
+                  "disabledTools": []
                 }
                 """.trimIndent() + "\n",
             )
+            // The per-harness toggles are gone; keep the rest of the user's switches.
+            val config = config()
+            if (config.has("harnesses")) {
+                config.remove("harnesses")
+                File(dir, CONFIG).writeText(config.toString(2) + "\n")
+            }
             File(dir, SKILL).takeIf { !it.exists() }?.writeText(
                 """
                 <!-- Extra notes for the generated Tessera skill. Agents and you can edit this;
@@ -519,7 +520,6 @@ class AgentBridge(
         private const val SHIM = "tessera-mcp"
         private const val TOKEN = "token"
         private const val CHANGELOG = "changelog.json"
-        private const val INSTRUCTIONS = "instructions.md"
         private const val CONFIG = "config.json"
         private const val SKILL = "skill.md"
         private const val PROTOCOL = 1

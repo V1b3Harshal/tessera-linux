@@ -11,6 +11,7 @@ import java.io.File
  * Firefox profile). So collect the whole tree from /proc first, then kill every process in it.
  */
 object ProcessTree {
+    private const val SIGTERM = 15
     private const val SIGKILL = 9
 
     /** [root] and every process descended from it, deepest first. */
@@ -29,6 +30,12 @@ object ProcessTree {
     fun killTree(root: Int) {
         if (root <= 0) return
         descendants(root).forEach { android.os.Process.sendSignal(it, SIGKILL) }
+    }
+
+    /** Asks the tree to end first, so a program can flush and clean up. See [SessionManager]. */
+    fun terminateTree(root: Int) {
+        if (root <= 0) return
+        descendants(root).forEach { android.os.Process.sendSignal(it, SIGTERM) }
     }
 
     /**
@@ -66,22 +73,27 @@ object ProcessTree {
      * their daemons (D-Bus, PulseAudio, gvfs) piled up. [sessionId] null: every session's, for
      * what an earlier run of the app left behind. Blocks; call off the main thread.
      */
-    fun killSessionAsRoot(su: String, sessionId: String?) {
+    fun killSessionAsRoot(su: String, sessionId: String?) = signalSessionAsRoot(su, sessionId, SIGKILL)
+
+    /** Asks a chroot session's processes to end, before [killSessionAsRoot] takes them down. */
+    fun terminateSessionAsRoot(su: String, sessionId: String?) = signalSessionAsRoot(su, sessionId, SIGTERM)
+
+    private fun signalSessionAsRoot(su: String, sessionId: String?, signal: Int) {
         runCatching {
-            val p = ProcessBuilder(su, "-c", rootKillScript(sessionId)).redirectErrorStream(true).start()
+            val p = ProcessBuilder(su, "-c", rootKillScript(sessionId, signal)).redirectErrorStream(true).start()
             p.inputStream.readBytes()
             p.waitFor()
         }
     }
 
     /** The shell for [killSessionAsRoot]: every process whose environment has the session's marker. */
-    internal fun rootKillScript(sessionId: String?): String {
+    internal fun rootKillScript(sessionId: String?, signal: Int = SIGKILL): String {
         val marker = if (sessionId == null) "^$SESSION_ENV=" else "^$SESSION_ENV=$sessionId${'$'}"
         // Through cat: toybox tr reading the environ of a process that has just exited (likely,
         // while killing) never returns, and kept a core busy long after the app was gone.
         // grep -z reads its NUL-separated entries itself: some phones have no tr at all (#5).
         return "for e in /proc/[0-9]*/environ; do p=${'$'}{e%/environ}; p=${'$'}{p#/proc/}; " +
-            "cat ${'$'}e 2>/dev/null | grep -qz '$marker' && kill -9 ${'$'}p 2>/dev/null; done; true"
+            "cat ${'$'}e 2>/dev/null | grep -qz '$marker' && kill -$signal ${'$'}p 2>/dev/null; done; true"
     }
 
     private fun ByteArray.split(sep: Byte): List<ByteArray> {

@@ -27,7 +27,6 @@ class AgentPermissionsTest {
 
     @Test fun `a tool nobody decided about asks`() {
         assertEquals(ToolAccess.ASK, permissions.access("shell.device"))
-        assertFalse(permissions.allowAll())
         assertTrue(permissions.sessionGrants().isEmpty())
     }
 
@@ -38,11 +37,13 @@ class AgentPermissionsTest {
         assertEquals(ToolAccess.ASK, reopened.access("labs.power"))
     }
 
-    @Test fun `allow all is separate from per-tool denials`() {
-        permissions.setAllowAll(true)
-        permissions.setAccess("labs.power", ToolAccess.DENY)
+    @Test fun `one answer for every tool is written per tool`() {
+        permissions.setAll(listOf("shell.device", "labs.power"), ToolAccess.ALLOW)
         val reopened = AgentPermissions(file)
-        assertTrue(reopened.allowAll())
+        assertEquals(ToolAccess.ALLOW, reopened.access("shell.device"))
+        assertEquals(ToolAccess.ALLOW, reopened.access("labs.power"))
+        reopened.setAccess("labs.power", ToolAccess.DENY)
+        assertEquals(ToolAccess.ALLOW, reopened.access("shell.device"))
         assertEquals(ToolAccess.DENY, reopened.access("labs.power"))
     }
 
@@ -55,10 +56,10 @@ class AgentPermissionsTest {
     }
 
     @Test fun `reset puts everything back to ask`() {
-        permissions.setAllowAll(true)
-        permissions.setAccess("labs.power", ToolAccess.ALLOW)
+        permissions.setAll(listOf("labs.power"), ToolAccess.ALLOW)
+        permissions.grantSession("shell.device")
         permissions.reset()
-        assertFalse(permissions.allowAll())
         assertEquals(ToolAccess.ASK, permissions.access("labs.power"))
+        assertTrue(permissions.sessionGrants().isEmpty())
     }
 }

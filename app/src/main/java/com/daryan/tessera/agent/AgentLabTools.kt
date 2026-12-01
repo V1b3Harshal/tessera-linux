@@ -769,11 +769,14 @@ internal fun registerAgentLabTools(bridge: AgentBridge) {
     add(
         "labs.wifi.get",
         "Read saved WiFi networks",
-        "The saved networks with their keys, the radio state and the connected network. Keys need root or Shizuku.",
-        objectSchema(JSONObject()),
+        "The saved networks, the radio state and the connected network. Passwords are left out unless `credentials` is true, so ordinary output is safe to paste into a chat or a log.",
+        objectSchema(
+            JSONObject().put("credentials", booleanProperty("Include saved passwords in plaintext.", false)),
+        ),
         readOnly = true,
-    ) { _, _ ->
+    ) { args, _ ->
         checkReady()
+        val credentials = args.optBoolean("credentials", false)
         val (saved, problem) = Lab.wifi(context, su)
         val state = LabWifi.state(context, su)
         JSONObject()
@@ -783,7 +786,10 @@ internal fun registerAgentLabTools(bridge: AgentBridge) {
             .put(
                 "networks",
                 JSONArray(saved.map {
-                    JSONObject().put("ssid", it.ssid).put("password", it.password).put("security", it.security)
+                    JSONObject()
+                        .put("ssid", it.ssid)
+                        .put("password", if (credentials) it.password else JSONObject.NULL)
+                        .put("security", it.security)
                 }),
             )
             .put(
@@ -834,7 +840,12 @@ internal fun registerAgentLabTools(bridge: AgentBridge) {
         } else {
             val id = args.optInt("id", -1)
             if (id < 0) throw IllegalArgumentException("id or all is required")
-            JSONObject().put("ok", LabWifi.forget(context, su, id)).put("id", id)
+            // A typo'd id would otherwise "succeed" without removing anything.
+            if (LabWifi.entries(context, su).none { it.id == id }) {
+                JSONObject().put("ok", false).put("error", "no such network").put("id", id)
+            } else {
+                JSONObject().put("ok", LabWifi.forget(context, su, id)).put("id", id)
+            }
         }
     }
 

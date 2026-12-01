@@ -92,11 +92,9 @@ object GpuDriver {
             "$GUEST_DIR/share/vulkan/icd.d/freedreno_icd.aarch64.json"
         }
         val extra = if (mali) {
-            mapOf(
-                // PanVK still calls Bifrost/Valhall support experimental; without this it refuses to start.
-                "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER" to "1",
-                "PAN_MESA_DEBUG" to "sync",
-            )
+            // The bundled PanVK build needs no opt-in: it reports itself as a normal Vulkan
+            // device. PAN_MESA_DEBUG=sync keeps kbase jobs ordered, which some apps need.
+            mapOf("PAN_MESA_DEBUG" to "sync")
         } else {
             mapOf("TU_DEBUG" to (listOf("noconform") + fixes.map { it.tuDebug }).joinToString(","))
         }

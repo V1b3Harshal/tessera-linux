@@ -116,6 +116,14 @@ if [ -n "$GPU_DEVICE" ] && [ -e "$GPU_DEVICE" ]; then
   touch "$R$GPU_DEVICE"; mount --bind "$GPU_DEVICE" "$R$GPU_DEVICE"
 fi
 
+# The dma-buf heaps PanVK allocates swapchain images from, for zero-copy DRI3 to Termux:X11.
+if [ -d /dev/dma_heap ]; then
+  mkdir -p "$R/dev/dma_heap"
+  for h in /dev/dma_heap/*; do
+    [ -e "$h" ] && touch "$R$h" && mount --bind "$h" "$R$h"
+  done
+fi
+
 printf '%s\n' "$BINDS" | while IFS=: read -r src dst mode; do
   [ -n "$src" ] && [ -e "$src" ] || continue
   if [ -d "$src" ]; then mkdir -p "$R$dst"; else mkdir -p "$R$(dirname "$dst")"; touch "$R$dst"; fi

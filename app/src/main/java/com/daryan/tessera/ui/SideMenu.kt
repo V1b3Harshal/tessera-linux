@@ -52,7 +52,6 @@ class MenuActions(
     val rootShell: () -> Unit,
     val installFile: () -> Unit,
     val installs: () -> Unit,
-    val trackpad: () -> Unit,
     val copyDiagnostics: () -> Unit,
     val settings: () -> Unit,
     /** What agents may change without asking, and what they may not. */
@@ -80,7 +79,6 @@ fun SideMenu(status: MenuStatus, actions: MenuActions) {
             Heading("Open")
             Item("Terminal", "A Linux command line", LauncherIcons.Terminal, enabled = status.blocker == null, onClick = actions.terminal)
             Item("Root shell", "For apt and changes to the system", LauncherIcons.Shield, enabled = status.blocker == null, onClick = actions.rootShell)
-            Item("PC trackpad", "Use this phone as a computer's mouse and keyboard", LauncherIcons.Mouse, onClick = actions.trackpad)
 
             Divider()
             Heading("Install")

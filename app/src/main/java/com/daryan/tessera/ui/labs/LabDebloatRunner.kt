@@ -25,8 +25,18 @@ internal object DebloatRunner {
     fun run(context: Context, text: String? = null): JSONObject = runBlocking {
         val started = System.currentTimeMillis()
         val source = text ?: Debloat.readFile(context).orEmpty()
+        if (source.isBlank()) {
+            throw IllegalArgumentException(
+                "The debloat plan is empty. Write one `action package` per line (or a JSON array) " +
+                    "to ${Debloat.file(context).absolutePath}, or pass `plan`.",
+            )
+        }
+        val plan = Debloat.parse(source)
+        if (plan.isEmpty()) {
+            throw IllegalArgumentException("The debloat plan has no steps Tessera understands; nothing was changed.")
+        }
         val su = LabTriggers.su()
-        val outcomes = Debloat.parse(source).map { Debloat.run(context, su, it) }
+        val outcomes = plan.map { Debloat.run(context, su, it) }
 
         val results = JSONArray()
         outcomes.forEach { outcome ->
