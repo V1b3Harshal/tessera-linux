@@ -56,6 +56,7 @@ import com.daryan.tessera.container.GuestRelease
 import com.daryan.tessera.container.missingPackages
 import com.daryan.tessera.store.CatalogSource
 import com.daryan.tessera.container.ContainerBackend
+import com.daryan.tessera.container.DisplayServer
 import com.daryan.tessera.container.Droidspaces
 import com.daryan.tessera.container.DroidspacesBackend
 import com.daryan.tessera.container.DroidspacesContainer
@@ -73,6 +74,7 @@ import com.daryan.tessera.container.HostStatus
 import com.daryan.tessera.container.InstallState
 import com.daryan.tessera.container.LinuxUpdate
 import com.daryan.tessera.container.LinuxUpdateState
+import com.daryan.tessera.container.LinuxTools
 import com.daryan.tessera.container.PackageInstall
 import com.daryan.tessera.container.PermissionManifest
 import com.daryan.tessera.container.ProcessTree
@@ -960,11 +962,141 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun runLinuxUpdate(backend: ContainerBackend, script: String, sessionId: String) =
+        runInLinux(backend, script, sessionId)
+
+    /** Runs one script in the container without opening a session, as root where the engine has it. */
+    private suspend fun runInLinux(backend: ContainerBackend, script: String, sessionId: String) =
         GuestFiles.start(
             backend, container.paths, emptyList(),
             root = _mode.value != BackendMode.PROOT,
             sessionId = sessionId, network = true,
         ).use { it.run(script) }
+
+    /** What Setup knows about the optional Linux tools: versions, and an install under way. */
+    data class LinuxToolState(
+        val checking: Boolean = false,
+        /** Id of the tool being installed or updated, while it is. */
+        val installing: String? = null,
+        val versions: Map<String, String> = emptyMap(),
+        val error: String? = null,
+        val log: String = "",
+    )
+
+    private val _linuxTools = MutableStateFlow(LinuxToolState())
+    val linuxTools: StateFlow<LinuxToolState> = _linuxTools
+
+    /** Why a tool can't be installed right now, or null when it can. */
+    private fun linuxToolsBlocker(): String? = when {
+        _linuxTools.value.installing != null -> "A tool is already installing"
+        container.installer.state.value.running -> "Wait for Linux to finish installing, or cancel it"
+        container.queue.jobs.value.any { it.active } -> "Wait for the installs to finish, or cancel them"
+        else -> null
+    }
+
+    /** Asks each tool's version, so Setup can offer Install or Update. */
+    fun refreshLinuxTools() {
+        linuxToolsBlocker()?.let { message -> _messages.trySend(message); return }
+        if (_linuxTools.value.checking) return
+        val engine = filesEngine(_status.value, _mode.value)
+        val backend = engine.backend ?: run {
+            _messages.trySend(engine.blocker ?: "Linux isn't ready")
+            return
+        }
+        viewModelScope.launch {
+            _linuxTools.value = _linuxTools.value.copy(checking = true, error = null)
+            val result = runCatching { runInLinux(backend, LinuxTools.checkScript(), "linux-tools-check") }
+            _linuxTools.value = result.fold(
+                onSuccess = { r ->
+                    _linuxTools.value.copy(
+                        checking = false,
+                        versions = if (r.ok) LinuxTools.parse(r.text) else _linuxTools.value.versions,
+                        error = if (r.ok) null else lastLine(r.err.ifBlank { r.text }),
+                        log = trimLog(r.text + r.err),
+                    )
+                },
+                onFailure = { e -> _linuxTools.value.copy(checking = false, error = e.message ?: "Couldn't check the tools") },
+            )
+        }
+    }
+
+    /** Installs [id], or updates it when [update]; the version list is refreshed afterwards. */
+    fun installLinuxTool(id: String, update: Boolean = false) {
+        linuxToolsBlocker()?.let { message -> _messages.trySend(message); return }
+        val tool = LinuxTools.tool(id) ?: return
+        val script = LinuxTools.installScript(id, update) ?: return
+        val engine = filesEngine(_status.value, _mode.value)
+        val backend = engine.backend ?: run {
+            _messages.trySend(engine.blocker ?: "Linux isn't ready")
+            return
+        }
+        viewModelScope.launch {
+            _linuxTools.value = _linuxTools.value.copy(installing = id, error = null, log = "")
+            val result = runCatching { runInLinux(backend, script, "linux-tools-$id") }
+            val check = runCatching { runInLinux(backend, LinuxTools.checkScript(), "linux-tools-check") }.getOrNull()
+            _linuxTools.value = result.fold(
+                onSuccess = { r ->
+                    _linuxTools.value.copy(
+                        installing = null,
+                        versions = if (check?.ok == true) LinuxTools.parse(check.text) else _linuxTools.value.versions,
+                        error = if (r.ok) null else lastLine(r.err.ifBlank { r.text }),
+                        log = trimLog(r.text + r.err),
+                    )
+                },
+                onFailure = { e -> _linuxTools.value.copy(installing = null, error = e.message ?: "Couldn't install ${tool.name}") },
+            )
+            val failed = _linuxTools.value.error
+            _messages.send(if (failed != null) "${tool.name}: $failed" else "${tool.name} is ready")
+            if (failed == null) refreshDiagnostics()
+        }
+    }
+
+    /** A display being started or stopped from Sessions; its buttons stay disabled meanwhile. */
+    data class DisplayWork(val starting: Boolean = false, val stoppingPort: Int? = null)
+
+    private val _displayWork = MutableStateFlow(DisplayWork())
+    val displayWork: StateFlow<DisplayWork> = _displayWork
+
+    /** Starts a fresh Linux screen; the viewer window is opened from Sessions once it answers. */
+    fun startDisplay() {
+        if (_displayWork.value.starting || _displayWork.value.stoppingPort != null) return
+        val engine = filesEngine(_status.value, _mode.value)
+        val backend = engine.backend ?: run {
+            _messages.trySend(engine.blocker ?: "Linux isn't ready")
+            return
+        }
+        viewModelScope.launch {
+            _displayWork.value = _displayWork.value.copy(starting = true)
+            val result = runCatching {
+                DisplayServer.start(backend, container.paths, root = _mode.value != BackendMode.PROOT)
+            }
+            _displayWork.value = _displayWork.value.copy(starting = false)
+            result.fold(
+                onSuccess = { _messages.send("Display ${it.port} is ready") },
+                onFailure = { _messages.send(it.message ?: "The display didn't start") },
+            )
+        }
+    }
+
+    /** Ends the display on [port] for good, and whatever app was running on that screen. */
+    fun stopDisplay(port: Int) {
+        if (_displayWork.value.starting || _displayWork.value.stoppingPort != null) return
+        val engine = filesEngine(_status.value, _mode.value)
+        val backend = engine.backend ?: run {
+            _messages.trySend(engine.blocker ?: "Linux isn't ready")
+            return
+        }
+        viewModelScope.launch {
+            _displayWork.value = _displayWork.value.copy(stoppingPort = port)
+            val result = runCatching {
+                DisplayServer.stop(backend, container.paths, root = _mode.value != BackendMode.PROOT, port = port)
+            }
+            _displayWork.value = _displayWork.value.copy(stoppingPort = null)
+            result.fold(
+                onSuccess = { _messages.send("Display $port ended") },
+                onFailure = { _messages.send(it.message ?: "The display didn't stop") },
+            )
+        }
+    }
 
     /** A backup or a restore of the Linux system under way: which, and how much of the file is through. */
     data class BackupProgress(val restoring: Boolean, val bytes: Long)

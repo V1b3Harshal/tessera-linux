@@ -14,6 +14,8 @@ import android.os.Build
 import com.daryan.tessera.BackendMode
 import com.daryan.tessera.Shortcut
 import com.daryan.tessera.container.FsGrant
+import com.daryan.tessera.container.ContainerBackend
+import com.daryan.tessera.container.DisplayServer
 import com.daryan.tessera.container.HostProbe
 import com.daryan.tessera.container.PermissionManifest
 import com.daryan.tessera.container.Permissions
@@ -310,6 +312,120 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         val force = args.optBoolean("force", false)
         container.sessions.stop(id, force = force)
         JSONObject().put("stopped", id).put("force", force)
+    }
+
+    // ---- the visual display ---------------------------------------------------------------
+
+    /** The active engine, and whether it grants root: what a display's scripts need to run. */
+    suspend fun displayBackend(): Pair<ContainerBackend, Boolean> {
+        val prefs = context.getSharedPreferences("launcher", Context.MODE_PRIVATE)
+        val mode = runCatching {
+            BackendMode.valueOf(prefs.getString("backend_mode", null)!!)
+        }.getOrDefault(BackendMode.PROOT)
+        val probe = withContext(Dispatchers.IO) { HostProbe(container.paths).probe() }
+        val backend = when (mode) {
+            BackendMode.PROOT -> container.proot()
+            BackendMode.CHROOT -> probe.su?.let { container.chroot(it) }
+            BackendMode.DROIDSPACES -> null
+        } ?: throw IllegalStateException(
+            "This phone's ${mode.label} backend is not ready; open Tessera and start an app once, then retry",
+        )
+        return backend to (mode != BackendMode.PROOT)
+    }
+
+    add(
+        "sessions.window",
+        "sessions",
+        "Show a session's window",
+        "Brings a running GUI session's display to the front in its Tessera window, or opens it if it was closed. For an agent that started a graphical app and wants the user to see it.",
+        objectSchema(
+            JSONObject().put("id", stringProperty("The session id from sessions.list; a GUI session (one without a terminal).")),
+            required = listOf("id"),
+        ),
+    ) { args, _ ->
+        val id = args.requireString("id")
+        val session = container.sessions.byId(id)
+            ?: throw IllegalArgumentException("No session $id; call sessions.list")
+        if (!session.running) throw IllegalArgumentException("Session $id has ended")
+        if (session.terminal != null) {
+            throw IllegalArgumentException("Session $id is a terminal; open it with its app, not a window")
+        }
+        container.sessions.showWindow(id)
+        JSONObject().put("shown", id).put("app", session.app.name)
+    }
+
+    add(
+        "display.open",
+        "display",
+        "Open the visual display",
+        "Shows a Linux display in its own Tessera window: noVNC on this phone's loopback, usually the display the agent's browser or desktop runs on. Keyboard and pointer work there, and the screen stays on. Defaults to the standard noVNC page on port 6080; pass `url` for another port or page.",
+        objectSchema(
+            JSONObject()
+                .put("url", stringProperty("Full noVNC URL, e.g. http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale."))
+                .put("title", stringProperty("Window title; defaults to Display.")),
+        ),
+    ) { args, _ ->
+        val url = args.optionalString("url") ?: com.daryan.tessera.DisplayViewerActivity.DEFAULT_URL
+        com.daryan.tessera.DisplayViewerActivity.open(context, url, args.optionalString("title"))
+        JSONObject().put("opened", true).put("url", url)
+    }
+
+    add(
+        "display.start",
+        "display",
+        "Start a Linux screen",
+        "Starts a fresh Linux display on the first free slot: Xvfb, x11vnc and noVNC in the container, on 127.0.0.1 from 6080 to 6085. It stays up until display.stop or the container ends, so GUI apps launched with the returned DISPLAY keep running when the window closes. Returns the port, the X display number and the URL. Call display.open to show it to the user.",
+        objectSchema(JSONObject()),
+        destructive = false,
+    ) { _, _ ->
+        val (backend, root) = displayBackend()
+        val started = DisplayServer.start(backend, container.paths, root)
+        JSONObject()
+            .put("port", started.port)
+            .put("display", ":${started.display}")
+            .put("url", "http://127.0.0.1:${started.port}/vnc.html?autoconnect=1&resize=scale")
+            .put("open", "display.open with that url, or the user opens it in Sessions")
+    }
+
+    add(
+        "display.stop",
+        "display",
+        "Stop a Linux screen",
+        "Ends the display answering on [port]: its noVNC web server, x11vnc, the Xvfb screen, and every GUI program running on it. The container itself keeps running.",
+        objectSchema(
+            JSONObject().put("port", integerProperty("Web port from display.status or display.start, e.g. 6080.")),
+            required = listOf("port"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val port = args.optInt("port", -1).takeIf { it > 0 }
+            ?: throw IllegalArgumentException("port is required")
+        val (backend, root) = displayBackend()
+        DisplayServer.stop(backend, container.paths, root, port)
+        JSONObject().put("stopped", port)
+    }
+
+    add(
+        "display.status",
+        "display",
+        "List running displays",
+        "Which loopback display viewers answer right now (ports 6080 to 6085), with the URL to open each. An empty list means no display server (Xvfb, x11vnc and websockify) is running; start one with display.start.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        val ports = withContext(Dispatchers.IO) {
+            (DisplayServer.FIRST_PORT..DisplayServer.LAST_PORT).filter { port ->
+                runCatching {
+                    java.net.Socket().use {
+                        it.connect(java.net.InetSocketAddress("127.0.0.1", port), 250)
+                        true
+                    }
+                }.getOrDefault(false)
+            }
+        }
+        JSONObject()
+            .put("ports", JSONArray(ports))
+            .put("urls", JSONArray(ports.map { "http://127.0.0.1:$it/vnc.html?autoconnect=1&resize=scale" }))
     }
 
     // ---- files ----------------------------------------------------------------------------

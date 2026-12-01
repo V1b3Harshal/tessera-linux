@@ -218,8 +218,10 @@ class ProcessMonitor(private val su: String?, private val intervalMs: Long = 200
                 else if (su != null) runCatching { ProcessBuilder(su, "-c", "kill -$sig $pid").start().waitFor() }
             }
             signal(15)
-            delay(1500)
-            if (File("/proc/$pid").exists() || !own) signal(9)
+            // Programs we can't see (root/chroot) never look gone from here, so a longer wait
+            // just made "End task" feel stuck. Short grace, then force.
+            delay(350)
+            signal(9)
         }
     }
 }

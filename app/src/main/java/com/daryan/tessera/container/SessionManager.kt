@@ -476,9 +476,15 @@ class SessionManager(
             killDetached(id, done = false)
             return
         }
+        // A shell has nothing to flush, and waiting the grace on Stop is what made it feel
+        // stuck; end it and its children now.
+        if (s.terminal != null) {
+            hardKill(s)
+            killDetached(id, done = false)
+            return
+        }
         // Ask the whole tree first: killing proot alone leaves its tracees running as orphans.
         when {
-            s.terminal != null && s.terminal.pid > 0 -> ProcessTree.terminateTree(s.terminal.pid)
             s.pid > 0 -> ProcessTree.terminateTree(s.pid)
             // Still starting its X server: stopping the server ends the launch.
             else -> servers.remove(id)?.destroy()
@@ -548,7 +554,8 @@ class SessionManager(
     }
 
     fun dismiss(id: String) {
-        stop(id)
+        // Dismissing is the user saying "gone now": don't wait out the grace period.
+        stop(id, force = true)
         screenListeners.remove(id)
         _sessions.update { list -> list.filterNot { it.session.id == id } }
     }
@@ -720,7 +727,11 @@ class SessionManager(
         override fun onPasteTextFromClipboard(session: TerminalSession?) {
             val clip = context.getSystemService(ClipboardManager::class.java).primaryClip ?: return
             val text = clip.getItemAt(0)?.coerceToText(context)?.toString() ?: return
-            session?.emulator?.paste(text)
+            // An empty paste is nothing to do: ByteQueue.write throws on length <= 0, which
+            // used to take the whole app down (bug report, BUG-1). Android hands an empty clip
+            // to apps that aren't in the foreground, so this happens without a user paste.
+            if (session == null || text.isEmpty()) return
+            session.emulator?.paste(text)
         }
 
         override fun onBell(session: TerminalSession) {}
@@ -751,7 +762,7 @@ class SessionManager(
         /** How long a restart waits for the old session to end before starting the new one anyway. */
         const val RESTART_WAIT_MS = 5_000L
         /** How long a stopping session has to exit on SIGTERM before it is killed. */
-        const val STOP_GRACE_MS = 2_000L
+        const val STOP_GRACE_MS = 600L
         /** Where the last session number is kept, so ids keep counting across restarts. */
         const val SESSION_ID_FILE = "session-id"
         const val KEY_GPU = "gpu_acceleration"

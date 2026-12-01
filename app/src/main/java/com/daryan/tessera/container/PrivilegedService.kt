@@ -200,14 +200,18 @@ class PrivilegedService : IPrivilegedService.Stub() {
     private fun InputStream.drain(into: ByteArrayOutputStream) {
         val buffer = ByteArray(8192)
         var kept = 0
-        while (true) {
-            val n = read(buffer)
-            if (n < 0) return
-            if (kept < CAP) {
-                val take = minOf(n, CAP - kept)
-                into.write(buffer, 0, take)
-                kept += take
+        try {
+            while (true) {
+                val n = read(buffer)
+                if (n < 0) return
+                if (kept < CAP) {
+                    val take = minOf(n, CAP - kept)
+                    into.write(buffer, 0, take)
+                    kept += take
+                }
             }
+        } catch (_: java.io.IOException) {
+            // Process closed while we were reading it: normal shutdown, not an app crash.
         }
     }
 

@@ -96,6 +96,10 @@ fun SetupScreen(
     linuxUpdate: com.daryan.tessera.container.LinuxUpdateState = com.daryan.tessera.container.LinuxUpdateState(),
     onCheckLinuxUpdate: () -> Unit = {},
     onUpdateLinux: () -> Unit = {},
+    /** The optional command-line tools: what's installed, and an install under way. */
+    linuxTools: com.daryan.tessera.LauncherViewModel.LinuxToolState = com.daryan.tessera.LauncherViewModel.LinuxToolState(),
+    onRefreshLinuxTools: () -> Unit = {},
+    onInstallLinuxTool: (String, Boolean) -> Unit = { _, _ -> },
     diagnosticsEnabled: Boolean,
     onDiagnostics: (Boolean) -> Unit,
     /** Puts the notes and recent session logs on the clipboard, for any assistant. */
@@ -351,6 +355,11 @@ fun SetupScreen(
                     }
                 }
             }
+        }
+        if (mode != BackendMode.DROIDSPACES) item {
+            val chroot = mode == BackendMode.CHROOT
+            val installed = if (chroot) status.chrootRootfs == true else status.prootRootfs
+            if (installed) LinuxToolsItem(linuxTools, onRefreshLinuxTools, onInstallLinuxTool)
         }
         if (mode != BackendMode.DROIDSPACES) item {
             val chroot = mode == BackendMode.CHROOT
@@ -787,6 +796,65 @@ private fun DroidspacesContainerItem(status: HostStatus, actions: DroidspacesAct
             },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun LinuxToolsItem(
+    state: com.daryan.tessera.LauncherViewModel.LinuxToolState,
+    onRefresh: () -> Unit,
+    onInstall: (String, Boolean) -> Unit,
+) {
+    val tools = com.daryan.tessera.container.LinuxTools.TOOLS
+    val installed = state.versions.size
+    if (state.versions.isEmpty() && !state.checking && state.installing == null) {
+        LaunchedEffect(Unit) { onRefresh() }
+    }
+    SetupItem(
+        state = when {
+            state.error != null -> ItemState.Warn
+            state.checking || state.installing != null -> ItemState.Warn
+            installed == tools.size -> ItemState.Done
+            else -> ItemState.Todo
+        },
+        title = "Linux tools",
+        body = buildString {
+            append("The command-line tools most installers expect. Install or update them here; ")
+            append("each one stands alone, and nothing else is removed.")
+            when {
+                state.installing != null ->
+                    append("\nInstalling ${tools.firstOrNull { it.id == state.installing }?.name ?: state.installing}…")
+                state.checking -> append("\nChecking what's installed…")
+                state.error != null -> append("\n${state.error}")
+                else -> append("\n$installed of ${tools.size} installed.")
+            }
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            tools.forEach { tool ->
+                val version = state.versions[tool.id]
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(tool.name, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            if (version != null) "Installed · $version" else tool.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                        )
+                    }
+                    TextButton(
+                        onClick = { onInstall(tool.id, version != null) },
+                        enabled = state.installing == null && !state.checking,
+                    ) { Text(if (version != null) "Update" else "Install") }
+                }
+            }
+            TextButton(onClick = onRefresh, enabled = !state.checking && state.installing == null) {
+                Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (state.checking) "Checking…" else "Refresh")
+            }
+        }
     }
 }
 

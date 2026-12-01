@@ -6,6 +6,8 @@ package com.daryan.tessera.ui
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -124,25 +126,33 @@ fun TerminalScreen(
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 4.dp),
             factory = { ctx ->
-                TerminalView(ctx, null).apply {
+                val term = TerminalView(ctx, null).apply {
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
                     setTextSize(textPx)
                     TerminalSettings.typeface(ctx)?.let { setTypeface(it) }
-                    isFocusable = true
-                    isFocusableInTouchMode = true
-                    setTerminalViewClient(ViewClient(this, modifiers) { scale ->
-                        TerminalSettings.setSize(context, TerminalSettings.style.value.sizeDp * scale)
-                    })
+                    // Focus lives on the frame, which owns the IME (see TerminalKeyboardProxy).
+                    isFocusable = false
+                    isFocusableInTouchMode = false
                     attachSession(terminal)
-                    applied.value = style
-                    view = this
+                }
+                // The soft keyboard is served by the frame, whose input connection is the
+                // terminal's but labelled as text (not a password field) so voice typing works.
+                val keyboard = TerminalKeyboardProxy(ctx) { term }
+                term.setTerminalViewClient(ViewClient(term, modifiers, { keyboard }) { scale ->
+                    TerminalSettings.setSize(context, TerminalSettings.style.value.sizeDp * scale)
+                })
+                applied.value = style
+                view = term
+                keyboard.apply {
+                    addView(term, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
                     post {
                         requestFocus()
                         ctx.getSystemService(InputMethodManager::class.java).showSoftInput(this, 0)
                     }
                 }
             },
-            update = { v ->
+            update = { frame ->
+                val v = frame.getChildAt(0) as TerminalView
                 if (v.currentSession !== terminal) v.attachSession(terminal)
                 if (applied.value != style) {
                     v.setTextSize(textPx)
@@ -229,6 +239,7 @@ private fun Key(label: String, toggled: Boolean = false, onClick: () -> Unit) {
 private class ViewClient(
     private val view: TerminalView,
     private val modifiers: Modifiers,
+    private val keyboard: () -> TerminalKeyboardProxy?,
     private val onZoom: (Float) -> Unit,
 ) : TerminalViewClient {
     override fun onScale(scale: Float): Float {
@@ -240,8 +251,9 @@ private class ViewClient(
     }
 
     override fun onSingleTapUp(e: MotionEvent?) {
-        view.requestFocus()
-        view.context.getSystemService(InputMethodManager::class.java).showSoftInput(view, 0)
+        val target = keyboard() ?: view
+        target.requestFocus()
+        view.context.getSystemService(InputMethodManager::class.java).showSoftInput(target, 0)
     }
 
     override fun shouldBackButtonBeMappedToEscape() = false

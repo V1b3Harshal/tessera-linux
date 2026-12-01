@@ -272,14 +272,14 @@ object Privilege {
             }
             val feed = stdin?.let { apk ->
                 Thread {
-                    ParcelFileDescriptor.AutoCloseInputStream(apk).use { it.copyTo(p.outputStream) }
+                    runCatching { ParcelFileDescriptor.AutoCloseInputStream(apk).use { it.copyTo(p.outputStream) } }
                     runCatching { p.outputStream.close() }
                 }.apply { start() }
             }
             val out = ByteArrayOutputStream()
             val err = ByteArrayOutputStream()
-            val readOut = Thread { p.inputStream.copyTo(out) }.apply { start() }
-            val readErr = Thread { p.errorStream.copyTo(err) }.apply { start() }
+            val readOut = pump(p.inputStream, out)
+            val readErr = pump(p.errorStream, err)
             val code = if (p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
                 p.exitValue()
             } else {
@@ -292,4 +292,19 @@ object Privilege {
             Exec(code, out.toString(Charsets.UTF_8.name()), err.toString(Charsets.UTF_8.name()))
         }.getOrNull()
     }
+
+    /**
+     * Drains a su pipe on its own thread. Closing the process from another thread ends the read
+     * with an InterruptedIOException, which is normal shutdown; anything else is logged. An
+     * uncaught exception here used to kill the whole app (bug report, BUG-2).
+     */
+    private fun pump(from: java.io.InputStream, to: java.io.OutputStream) = Thread {
+        try {
+            from.use { it.copyTo(to) }
+        } catch (_: java.io.IOException) {
+            // Stream closed while we were reading: the exec is over.
+        } catch (t: Throwable) {
+            android.util.Log.w("Tessera", "su output pump ended", t)
+        }
+    }.apply { start() }
 }

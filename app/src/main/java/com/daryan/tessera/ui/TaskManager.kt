@@ -6,6 +6,7 @@
 package com.daryan.tessera.ui
 
 import android.app.ActivityManager
+import android.os.StatFs
 import android.text.format.Formatter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -94,6 +95,22 @@ fun TaskSummary(processes: List<GuestProcess>?, running: Int, onCloseAll: () -> 
     val total = remember {
         ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.totalMem
     }
+    // Free memory moves all the time, so sample it instead of reading it once.
+    val free = androidx.compose.runtime.produceState<Long?>(null) {
+        val am = context.getSystemService(ActivityManager::class.java)
+        while (true) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
+            }
+            kotlinx.coroutines.delay(2_000)
+        }
+    }.value
+    val storage = remember {
+        runCatching { StatFs(context.filesDir.path) }.getOrNull()?.let { fs ->
+            fs.totalBytes to fs.availableBytes
+        }
+    }
+    val apk = remember { runCatching { java.io.File(context.applicationInfo.sourceDir).length() }.getOrDefault(0L) }
     val cores = remember { Runtime.getRuntime().availableProcessors() }
     val load = processes?.let(Load::of)
     val gpu = gpuBusy()
@@ -120,12 +137,34 @@ fun TaskSummary(processes: List<GuestProcess>?, running: Int, onCloseAll: () -> 
             }
             if (load != null) {
                 Spacer(Modifier.height(16.dp))
-                // CPU against every core, memory against the whole phone's.
+                // CPU against every core, memory split between Linux and the rest of Android.
                 val cpuShare by animateFloatAsState((load.cpu / (cores * 100f)).coerceIn(0f, 1f), motion.defaultEffectsSpec(), label = "cpu")
-                val memShare by animateFloatAsState(if (total > 0) (load.memory.toFloat() / total).coerceIn(0f, 1f) else 0f, motion.defaultEffectsSpec(), label = "mem")
                 Meter("CPU", "${"%.0f".format(load.cpu)}% of one core · $cores cores", cpuShare)
                 Spacer(Modifier.height(12.dp))
-                Meter("Memory", "${Formatter.formatShortFileSize(context, load.memory)} of ${Formatter.formatShortFileSize(context, total)}", memShare)
+                val used = if (free != null) (total - free).coerceAtLeast(0) else null
+                val linux = load.memory
+                val android = used?.let { (it - linux).coerceAtLeast(0) }
+                val usedShare by animateFloatAsState(if (total > 0) ((used ?: linux).toFloat() / total).coerceIn(0f, 1f) else 0f, motion.defaultEffectsSpec(), label = "mem")
+                Meter(
+                    "Memory",
+                    if (used != null && android != null) {
+                        "Linux ${Formatter.formatShortFileSize(context, linux)} · Android ${Formatter.formatShortFileSize(context, android)} of ${Formatter.formatShortFileSize(context, total)}"
+                    } else {
+                        "Linux ${Formatter.formatShortFileSize(context, linux)} of ${Formatter.formatShortFileSize(context, total)}"
+                    },
+                    usedShare,
+                )
+                if (storage != null) {
+                    val (diskTotal, diskFree) = storage
+                    val diskUsed = (diskTotal - diskFree).coerceAtLeast(0)
+                    val diskShare by animateFloatAsState(if (diskTotal > 0) diskUsed.toFloat() / diskTotal else 0f, motion.defaultEffectsSpec(), label = "disk")
+                    Spacer(Modifier.height(12.dp))
+                    Meter(
+                        "Storage",
+                        "${Formatter.formatShortFileSize(context, diskUsed)} used · ${Formatter.formatShortFileSize(context, diskFree)} free of ${Formatter.formatShortFileSize(context, diskTotal)} · Tessera ${Formatter.formatShortFileSize(context, apk)}",
+                        diskShare,
+                    )
+                }
             }
             if (gpu != null) {
                 Spacer(Modifier.height(12.dp))

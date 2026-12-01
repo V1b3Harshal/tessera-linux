@@ -151,6 +151,8 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val readiness by vm.readiness.collectAsStateWithLifecycle()
     val diagnosticsStatus by vm.diagnosticsStatus.collectAsStateWithLifecycle()
     val linuxUpdate by vm.linuxUpdate.collectAsStateWithLifecycle()
+    val linuxTools by vm.linuxTools.collectAsStateWithLifecycle()
+    val displayWork by vm.displayWork.collectAsStateWithLifecycle()
     val agentApproval by vm.agentApproval.collectAsStateWithLifecycle()
     val agentPermissionRevision by vm.agentPermissionRevision.collectAsStateWithLifecycle()
     val gpuApps by vm.gpuApps.collectAsStateWithLifecycle()
@@ -694,6 +696,10 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     onEndProcess = { p -> scope.launch { com.daryan.tessera.container.ProcessMonitor.end(p.pid, p.uid, monitorSu) } },
                     missingFor = vm::missingFor,
                     onInstallMissing = installMissing,
+                    onStartDisplay = vm::startDisplay,
+                    onStopDisplay = vm::stopDisplay,
+                    displayStarting = displayWork.starting,
+                    displayStoppingPort = displayWork.stoppingPort,
                 )
                 Destination.Labs -> LabsScreen(
                     padding = padding,
@@ -716,6 +722,9 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     linuxUpdate = linuxUpdate,
                     onCheckLinuxUpdate = vm::checkLinuxUpdates,
                     onUpdateLinux = vm::updateLinux,
+                    linuxTools = linuxTools,
+                    onRefreshLinuxTools = vm::refreshLinuxTools,
+                    onInstallLinuxTool = vm::installLinuxTool,
                     diagnosticsEnabled = diagnosticsEnabled,
                     onDiagnostics = vm::setDiagnosticsEnabled,
                     onCopyDiagnostics = {

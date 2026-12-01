@@ -36,13 +36,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.daryan.tessera.DisplayViewerActivity
 import com.daryan.tessera.container.RunningSession
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** Lines a log shows before it is opened. */
 private const val PREVIEW_LINES = 8
@@ -63,6 +69,11 @@ fun SessionsScreen(
     /** What an ended session said it was missing, when a package would bring it. */
     missingFor: (RunningSession) -> com.daryan.tessera.store.Missing? = { null },
     onInstallMissing: (com.daryan.tessera.container.PermissionManifest, com.daryan.tessera.store.Missing) -> Unit = { _, _ -> },
+    /** Starts a fresh Linux display, or ends the one answering on this port. */
+    onStartDisplay: () -> Unit = {},
+    onStopDisplay: (Int) -> Unit = {},
+    displayStarting: Boolean = false,
+    displayStoppingPort: Int? = null,
 ) {
     val ids = sessions.map { it.session.id }.toSet()
     // Linux work that isn't an app the user opened: the Files tab's shells, apt.
@@ -88,6 +99,15 @@ fun SessionsScreen(
         item(key = "summary") {
             TaskSummary(processes, running = sessions.count { it.running }, onCloseAll = onCloseAll, modifier = Modifier.animateItem())
         }
+        item(key = "displays") {
+            DisplayCard(
+                modifier = Modifier.animateItem(),
+                onStart = onStartDisplay,
+                onStop = onStopDisplay,
+                starting = displayStarting,
+                stoppingPort = displayStoppingPort,
+            )
+        }
         items(sessions.asReversed(), key = { it.session.id }) { s ->
             val mine = processes?.filter { it.session == s.session.id }
             SessionCard(s, mine, onOpen, onStop, onDismiss, onEndProcess, missingFor(s), onInstallMissing, Modifier.animateItem())
@@ -107,6 +127,98 @@ fun SessionsScreen(
                             SessionLoad(procs, onEndProcess)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The Linux side's own displays: noVNC servers on this phone's loopback (usually x11vnc +
+ * websockify, the pair an agent starts for a headless browser or a desktop). Each opens in a
+ * Tessera window, so seeing one doesn't mean switching to Chrome. New starts one on a free
+ * slot; Stop ends that screen and whatever runs on it.
+ */
+@Composable
+private fun DisplayCard(
+    modifier: Modifier = Modifier,
+    onStart: () -> Unit = {},
+    onStop: (Int) -> Unit = {},
+    starting: Boolean = false,
+    stoppingPort: Int? = null,
+) {
+    val context = LocalContext.current
+    val ports by produceState<List<Int>>(emptyList()) {
+        while (true) {
+            value = withContext(Dispatchers.IO) {
+                (6080..6085).filter { port ->
+                    runCatching {
+                        java.net.Socket().use {
+                            it.connect(java.net.InetSocketAddress("127.0.0.1", port), 200)
+                            true
+                        }
+                    }.getOrDefault(false)
+                }
+            }
+            delay(3_000)
+        }
+    }
+    Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Displays", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                FilledTonalButton(onClick = onStart, enabled = !starting && stoppingPort == null) {
+                    Text(if (starting) "Starting…" else "New")
+                }
+            }
+            Text(
+                "Linux screens this phone is serving. Open one in its own window; Stop ends it.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (ports.isEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "No display is running. New starts one, or an agent can start one when it needs a screen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            ports.forEach { port ->
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "127.0.0.1:$port",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (stoppingPort == port) {
+                        Text(
+                            "Stopping…",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        ConfirmButton(
+                            "Stop",
+                            onConfirm = { onStop(port) },
+                            enabled = stoppingPort == null,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            DisplayViewerActivity.open(
+                                context,
+                                "http://127.0.0.1:$port/vnc.html?autoconnect=1&resize=scale&reconnect=1",
+                                "Display $port",
+                            )
+                        },
+                    ) { Text("Open") }
                 }
             }
         }
