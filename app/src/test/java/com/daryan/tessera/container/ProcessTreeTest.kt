@@ -50,6 +50,19 @@ class ProcessTreeTest {
         assertEquals(setOf(500, 501), ProcessTree.leftovers(100, 10484, p).toSet())
     }
 
+    @Test fun `a harness service and its children are not leftovers`() {
+        val p = proc(
+            Triple(100, 1, 10484 to "launcher"),
+            Triple(500, 1, 10484 to "opencode"),      // the TUI: a real leftover
+            Triple(501, 500, 10484 to "opencode"),    // serve --service
+            Triple(502, 501, 10484 to "node"),        // an MCP server under it
+            Triple(600, 1, 10484 to "firefox-esr"),   // another real leftover
+        )
+        File(p, "501/cmdline").writeBytes("opencode\u0000serve\u0000--service\u0000".toByteArray())
+        File(p, "502/cmdline").writeBytes("node\u0000/run/tessera/tessera-mcp\u0000".toByteArray())
+        assertEquals(setOf(500, 600), ProcessTree.leftovers(100, 10484, p).toSet())
+    }
+
     @Test fun `the root kill script finds a session's processes by their marker`() {
         val one = ProcessTree.rootKillScript("s3")
         assertTrue("grep -qz '^LAUNCHER_SESSION=s3\$'" in one)
@@ -58,5 +71,9 @@ class ProcessTreeTest {
         // No tr: some phones have none (#5).
         assertFalse("tr '" in one)
         assertTrue("grep -qz '^LAUNCHER_SESSION='" in ProcessTree.rootKillScript(null))
+        // A harness's managed server and its children are spared.
+        assertTrue("svc()" in one)
+        assertTrue("grep -qz -e '^--service\$'" in one)
+        assertTrue("! svc \$p" in one)
     }
 }
