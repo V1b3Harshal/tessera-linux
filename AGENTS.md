@@ -79,14 +79,17 @@ reach the same server. `DisplayServer.status` checks liveness inside the guest
 
 ## Git layout
 
-- `origin` = `daryan044/tessera-linux` (upstream; not pushable from this
-  checkout).
-- `fork` = `V1b3Harshal/tessera-linux` (push target).
-- `main` tracks `origin/main`.
+- The only remote is `fork` = `V1b3Harshal/tessera-linux`, and
+  `remote.pushDefault=fork`: all work is committed and pushed there.
+- Do not push branches, tags or pull requests to `daryan044/tessera-linux`.
+  That repository is read-only reference; the project is maintained on the fork.
+  If an upstream change is ever needed, add a temporary fetch-only remote.
+- `main` is a local snapshot of the upstream state and has no tracking remote;
+  do not force it over `fork/main`.
 - `mali-gpu` is the active development branch and tracks `fork/mali-gpu`. It
-  already contains the local merge of upstream PR #42 (the PR is still open
-  upstream), so do not open it upstream as one change; continue on it, or
-  cherry-pick onto a fresh branch from `origin/main` for a focused PR.
+  already contains the local merge of upstream PR #42 (still open upstream), so
+  it is not one focused upstream change; continue on it, or cherry-pick onto a
+  fresh branch for separate work.
 - Commits: short imperative subject, optional body explaining the bug and the
   fix. Do not commit built APKs, keystores or `keystore.properties`; device test
   builds stay in `app/build/outputs/apk/release/`.
