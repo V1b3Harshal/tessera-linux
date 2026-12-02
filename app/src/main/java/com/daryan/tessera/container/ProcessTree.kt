@@ -89,11 +89,14 @@ object ProcessTree {
     /** The shell for [killSessionAsRoot]: every process whose environment has the session's marker. */
     internal fun rootKillScript(sessionId: String?, signal: Int = SIGKILL): String {
         val marker = if (sessionId == null) "^$SESSION_ENV=" else "^$SESSION_ENV=$sessionId${'$'}"
+        // Display servers are not a session: they outlive the shell that started them, and the
+        // startup sweep must leave them up so Sessions can still open them (bug report, BUG-4).
+        val skip = if (sessionId == null) " && ! grep -qz '^$SESSION_ENV=${DisplayServer.SESSION}'" else ""
         // Through cat: toybox tr reading the environ of a process that has just exited (likely,
         // while killing) never returns, and kept a core busy long after the app was gone.
         // grep -z reads its NUL-separated entries itself: some phones have no tr at all (#5).
         return "for e in /proc/[0-9]*/environ; do p=${'$'}{e%/environ}; p=${'$'}{p#/proc/}; " +
-            "cat ${'$'}e 2>/dev/null | grep -qz '$marker' && kill -$signal ${'$'}p 2>/dev/null; done; true"
+            "cat ${'$'}e 2>/dev/null | grep -qz '$marker'$skip && kill -$signal ${'$'}p 2>/dev/null; done; true"
     }
 
     private fun ByteArray.split(sep: Byte): List<ByteArray> {

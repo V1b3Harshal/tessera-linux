@@ -149,13 +149,21 @@ class GuestShell private constructor(private val process: Process) : Closeable {
     companion object {
         /**
          * Starts a shell for [app] (its permissions decide root, folders and network) in a
-         * session of its own: [sessionId] names its private /tmp and /dev/shm.
+         * session of its own: [sessionId] names its private /tmp and /dev/shm. [freshTmp]
+         * false keeps what an earlier shell for the same session left there (a display
+         * server's X socket and lock must outlive the one-shot shell that started it).
          */
-        suspend fun start(backend: ContainerBackend, paths: ContainerPaths, app: PermissionManifest, sessionId: String): GuestShell =
+        suspend fun start(
+            backend: ContainerBackend,
+            paths: ContainerPaths,
+            app: PermissionManifest,
+            sessionId: String,
+            freshTmp: Boolean = true,
+        ): GuestShell =
             withContext(Dispatchers.IO) {
                 val session = Session(id = sessionId, term = "dumb")
                 for (dir in listOf(paths.sessionTmp(session), paths.sessionShm(session))) {
-                    dir.deleteRecursively()
+                    if (freshTmp) dir.deleteRecursively()
                     dir.mkdirs()
                 }
                 val spec = backend.buildPipedLaunch(app.copy(exec = listOf("/bin/bash", "--noprofile", "--norc"), gui = false), session)

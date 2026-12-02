@@ -152,12 +152,16 @@ private fun DisplayCard(
         while (true) {
             value = withContext(Dispatchers.IO) {
                 (6080..6085).filter { port ->
-                    runCatching {
+                    // A display is only openable when its web server and its VNC listener both
+                    // answer; a websockify left alone after x11vnc died shows a dead page
+                    // (bug report, BUG-8). The agent status tool checks Xvfb too.
+                    fun up(p: Int) = runCatching {
                         java.net.Socket().use {
-                            it.connect(java.net.InetSocketAddress("127.0.0.1", port), 200)
+                            it.connect(java.net.InetSocketAddress("127.0.0.1", p), 200)
                             true
                         }
                     }.getOrDefault(false)
+                    up(port) && up(5900 + port - 6080)
                 }
             }
             delay(3_000)
@@ -214,7 +218,7 @@ private fun DisplayCard(
                         onClick = {
                             DisplayViewerActivity.open(
                                 context,
-                                "http://127.0.0.1:$port/vnc.html?autoconnect=1&resize=scale&reconnect=1",
+                                com.daryan.tessera.container.DisplayServer.url(port) + "&show_dot=true",
                                 "Display $port",
                             )
                         },

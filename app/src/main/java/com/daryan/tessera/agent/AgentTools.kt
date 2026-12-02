@@ -383,7 +383,7 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         JSONObject()
             .put("port", started.port)
             .put("display", ":${started.display}")
-            .put("url", "http://127.0.0.1:${started.port}/vnc.html?autoconnect=1&resize=scale")
+            .put("url", DisplayServer.url(started.port))
             .put("open", "display.open with that url, or the user opens it in Sessions")
     }
 
@@ -409,23 +409,34 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         "display.status",
         "display",
         "List running displays",
-        "Which loopback display viewers answer right now (ports 6080 to 6085), with the URL to open each. An empty list means no display server (Xvfb, x11vnc and websockify) is running; start one with display.start.",
+        "Which loopback displays are really up right now (ports 6080 to 6085), with the URL to open each. A display counts only when its Xvfb screen, x11vnc listener and websockify server are all alive; a slot with only some of them is listed under `stale` with the failed parts. An empty list means no display is running; start one with display.start.",
         objectSchema(JSONObject()),
         readOnly = true,
     ) { _, _ ->
-        val ports = withContext(Dispatchers.IO) {
-            (DisplayServer.FIRST_PORT..DisplayServer.LAST_PORT).filter { port ->
-                runCatching {
-                    java.net.Socket().use {
-                        it.connect(java.net.InetSocketAddress("127.0.0.1", port), 250)
-                        true
-                    }
-                }.getOrDefault(false)
-            }
-        }
+        val (displays, error) = runCatching {
+            val (backend, root) = displayBackend()
+            DisplayServer.status(backend, container.paths, root)
+        }.fold(
+            onSuccess = { it to null },
+            onFailure = { emptyList<DisplayServer.State>() to it.message },
+        )
+        fun stateJson(state: DisplayServer.State) = JSONObject()
+            .put("port", state.port)
+            .put("display", ":${state.display}")
+            .put("url", DisplayServer.url(state.port))
+            .put("xvfb", state.xvfb)
+            .put("vnc", state.vnc)
+            .put("websockify", state.web)
+            .put("ready", state.ready)
+            .put("stale", state.stale)
+            .put("failed", JSONArray(state.failed))
+        val ready = displays.filter { it.ready }
         JSONObject()
-            .put("ports", JSONArray(ports))
-            .put("urls", JSONArray(ports.map { "http://127.0.0.1:$it/vnc.html?autoconnect=1&resize=scale" }))
+            .put("ports", JSONArray(ready.map { it.port }))
+            .put("urls", JSONArray(ready.map { DisplayServer.url(it.port) }))
+            .put("displays", JSONArray(displays.map { stateJson(it) }))
+            .put("stale", JSONArray(displays.filter { it.stale }.map { stateJson(it) }))
+            .apply { if (error != null) put("error", error) }
     }
 
     // ---- files ----------------------------------------------------------------------------

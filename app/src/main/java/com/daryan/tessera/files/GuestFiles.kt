@@ -455,6 +455,7 @@ class GuestFiles private constructor(
             root: Boolean,
             sessionId: String,
             network: Boolean = false,
+            freshTmp: Boolean = true,
         ): GuestFiles {
             val transfer = File(paths.cacheDir, "files-transfer").apply { mkdirs() }
             val app = PermissionManifest(
@@ -467,7 +468,7 @@ class GuestFiles private constructor(
                     network = network,
                 ),
             )
-            return GuestFiles(GuestShell.start(backend, paths, app, sessionId), transfer, root)
+            return GuestFiles(GuestShell.start(backend, paths, app, sessionId, freshTmp), transfer, root)
         }
     }
 }

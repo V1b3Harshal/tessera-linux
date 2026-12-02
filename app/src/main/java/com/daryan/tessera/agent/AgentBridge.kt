@@ -309,7 +309,24 @@ class AgentBridge(
         val file = container.diagnostics.stateFile
         val read = runCatching { file.readText() }
         val text = read.getOrNull()
-        if (!text.isNullOrBlank()) return text
+        if (!text.isNullOrBlank()) {
+            // Setup writes the snapshot when it opens; the bridge can be updated after that.
+            // Patch the live fields so `tessera.state` never contradicts `tessera.info`
+            // (bug report, BUG-6). A snapshot we can't parse is returned untouched.
+            val live = runCatching {
+                JSONObject(text).apply {
+                    put("revision", registry.revision())
+                    put(
+                        "bridge",
+                        JSONObject()
+                            .put("enabled", enabled(context))
+                            .put("tools", registry.size)
+                            .put("revision", registry.revision()),
+                    )
+                }.toString(2)
+            }.getOrNull()
+            return live ?: text
+        }
         val reason = when {
             !enabled(context) -> "Diagnostics are off in Setup"
             read.isFailure -> "Couldn't read the snapshot: ${read.exceptionOrNull()?.message ?: "unknown error"}"
