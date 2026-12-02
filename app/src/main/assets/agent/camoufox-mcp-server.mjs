@@ -26,7 +26,7 @@ const LOCALE = process.env.CAMOUFOX_LOCALE || "auto";
 // the browser onto that screen. Tessera allocates the X display and its ports
 // at start; nothing here assumes either, and every display call carries the id
 // the bridge returned.
-const TESSERA_CLI = process.env.TESSERA_MCP || "tessera-mcp";
+const TESSERA_CLI = process.env.TESSERA_MCP || "/run/tessera/tessera-mcp";
 
 // Named stores for the opt-in session modes. Nothing below is used unless a
 // caller asks for it: the default launch is still a throwaway context with a
