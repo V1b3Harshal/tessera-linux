@@ -130,9 +130,11 @@ fun TerminalScreen(
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
                     setTextSize(textPx)
                     TerminalSettings.typeface(ctx)?.let { setTypeface(it) }
-                    // Focus lives on the frame, which owns the IME (see TerminalKeyboardProxy).
-                    isFocusable = false
-                    isFocusableInTouchMode = false
+                    // Focus normally stays on the frame, which owns the IME (see TerminalKeyboardProxy),
+                    // but the view must be focusable or long-press selection fails: startTextSelectionMode()
+                    // bails out when requestFocus() returns false. It only takes focus while selecting.
+                    isFocusable = true
+                    isFocusableInTouchMode = true
                     attachSession(terminal)
                 }
                 // The soft keyboard is served by the frame, whose input connection is the
@@ -260,7 +262,11 @@ private class ViewClient(
     override fun shouldEnforceCharBasedInput() = true
     override fun shouldUseCtrlSpaceWorkaround() = false
     override fun isTerminalViewSelected() = true
-    override fun copyModeChanged(copyMode: Boolean) {}
+    override fun copyModeChanged(copyMode: Boolean) {
+        // Selection needs focus on the terminal; hand it back to the frame so the IME
+        // keeps using the proxy connection (voice typing) once selection ends.
+        if (!copyMode) keyboard()?.requestFocus()
+    }
     override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?) = false
     override fun onKeyUp(keyCode: Int, e: KeyEvent?) = false
     override fun onLongPress(event: MotionEvent?) = false
