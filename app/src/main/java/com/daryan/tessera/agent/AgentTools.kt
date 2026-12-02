@@ -239,6 +239,35 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         bridge.launch(bridge.applyOverrides(app))
     }
 
+    add(
+        "apps.info",
+        "apps",
+        "Inspect one app",
+        "Everything apps.list knows about one app, plus its effective permissions after the user's overrides, and whether a session is running it now.",
+        objectSchema(
+            JSONObject().put("id", stringProperty("The app id from apps.list.")),
+            required = listOf("id"),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val id = args.requireString("id")
+        val app = bridge.apps().firstOrNull { it.id == id }
+            ?: throw IllegalArgumentException("No app with id '$id'; call apps.list")
+        val effective = bridge.applyOverrides(app)
+        val running = container.sessions.sessions.value.filter { it.app.id == id }
+        JSONObject()
+            .put("id", app.id)
+            .put("name", app.name)
+            .put("description", app.description)
+            .put("category", app.category)
+            .put("gui", app.gui)
+            .put("desktop", app.desktop)
+            .put("exec", JSONArray(app.exec))
+            .put("packages", JSONArray(app.packages))
+            .put("permissions", permissionsJson(effective.permissions))
+            .put("sessions", JSONArray(running.map { it.session.id }))
+    }
+
     // ---- running sessions -----------------------------------------------------------------
 
     add(
@@ -354,18 +383,49 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         JSONObject().put("shown", id).put("app", session.app.name)
     }
 
+    /** The display registry plus real liveness, checked inside the container. */
+    suspend fun displayStates(): List<DisplayServer.State> {
+        val (backend, root) = displayBackend()
+        return DisplayServer.status(container.paths) { script ->
+            com.daryan.tessera.files.GuestFiles.start(
+                backend, container.paths, emptyList(), root = root,
+                sessionId = DisplayServer.SESSION, network = false, freshTmp = false,
+            ).use { it.run(script) }
+        }
+    }
+
+    /** A display by id, by port, or the only one running; the id is what tools should pass. */
+    suspend fun resolveDisplay(args: JSONObject): DisplayServer.State {
+        val displays = displayStates()
+        args.optionalString("id")?.let { id ->
+            return displays.firstOrNull { it.id == id }
+                ?: throw IllegalArgumentException("No display with id $id; call display.status")
+        }
+        args.optInt("port", -1).takeIf { it > 0 }?.let { port ->
+            return displays.firstOrNull { it.port == port }
+                ?: throw IllegalArgumentException("No display on port $port; call display.status")
+        }
+        return displays.singleOrNull()
+            ?: throw IllegalArgumentException(
+                if (displays.isEmpty()) "No display is running; call display.start first"
+                else "More than one display is running; pass id (${displays.joinToString { it.id }})",
+            )
+    }
+
     add(
         "display.open",
         "display",
         "Open the visual display",
-        "Shows a Linux display in its own Tessera window: noVNC on this phone's loopback, usually the display the agent's browser or desktop runs on. Keyboard and pointer work there, and the screen stays on. Defaults to the standard noVNC page on port 6080; pass `url` for another port or page.",
+        "Shows a Linux display in its own Tessera window: noVNC on this phone's loopback. Keyboard and pointer work there, and the screen stays on. Pass `id` from display.start/status, or `url` for another page; with one display running and neither given, it opens that one.",
         objectSchema(
             JSONObject()
-                .put("url", stringProperty("Full noVNC URL, e.g. http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale."))
+                .put("id", stringProperty("Display id from display.start or display.status."))
+                .put("url", stringProperty("Full noVNC URL, instead of an id."))
                 .put("title", stringProperty("Window title; defaults to Display.")),
         ),
     ) { args, _ ->
-        val url = args.optionalString("url") ?: com.daryan.tessera.DisplayViewerActivity.DEFAULT_URL
+        val url = args.optionalString("url")
+            ?: DisplayServer.url(resolveDisplay(args).port)
         com.daryan.tessera.DisplayViewerActivity.open(context, url, args.optionalString("title"))
         JSONObject().put("opened", true).put("url", url)
     }
@@ -374,69 +434,132 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         "display.start",
         "display",
         "Start a Linux screen",
-        "Starts a fresh Linux display on the first free slot: Xvfb, x11vnc and noVNC in the container, on 127.0.0.1 from 6080 to 6085. It stays up until display.stop or the container ends, so GUI apps launched with the returned DISPLAY keep running when the window closes. Returns the port, the X display number and the URL. Call display.open to show it to the user.",
+        "Starts a fresh Linux display: Xvfb picks a free X display and the app picks free loopback ports for x11vnc and noVNC, so nothing is hardcoded. It stays up until display.stop or the container ends, so GUI apps launched with the returned DISPLAY keep running when the window closes. Returns `id` (use this in every other display tool), the X display, the port and the URL.",
         objectSchema(JSONObject()),
-        destructive = false,
     ) { _, _ ->
         val (backend, root) = displayBackend()
         val started = DisplayServer.start(backend, container.paths, root)
         JSONObject()
+            .put("id", started.id)
             .put("port", started.port)
             .put("display", ":${started.display}")
+            .put("vnc", started.vnc)
             .put("url", DisplayServer.url(started.port))
-            .put("open", "display.open with that url, or the user opens it in Sessions")
+            .put("open", "display.open with id ${started.id}, or the user opens it in Sessions")
     }
 
     add(
         "display.stop",
         "display",
         "Stop a Linux screen",
-        "Ends the display answering on [port]: its noVNC web server, x11vnc, the Xvfb screen, and every GUI program running on it. The container itself keeps running.",
+        "Ends a display: its noVNC web server, x11vnc, the Xvfb screen, and every GUI program running on it. Pass `id` from display.start/status (or `port`). The container itself keeps running.",
         objectSchema(
-            JSONObject().put("port", integerProperty("Web port from display.status or display.start, e.g. 6080.")),
-            required = listOf("port"),
+            JSONObject()
+                .put("id", stringProperty("Display id from display.start or display.status."))
+                .put("port", integerProperty("Web port, if you don't have the id.")),
         ),
         destructive = true,
     ) { args, _ ->
-        val port = args.optInt("port", -1).takeIf { it > 0 }
-            ?: throw IllegalArgumentException("port is required")
+        val state = resolveDisplay(args)
         val (backend, root) = displayBackend()
-        DisplayServer.stop(backend, container.paths, root, port)
-        JSONObject().put("stopped", port)
+        DisplayServer.stop(backend, container.paths, root, state.id)
+        JSONObject().put("stopped", state.id).put("port", state.port)
     }
 
     add(
         "display.status",
         "display",
         "List running displays",
-        "Which loopback displays are really up right now (ports 6080 to 6085), with the URL to open each. A display counts only when its Xvfb screen, x11vnc listener and websockify server are all alive; a slot with only some of them is listed under `stale` with the failed parts. An empty list means no display is running; start one with display.start.",
+        "Which displays are really up right now, with the id to use and the URL to open each. A display counts only when its Xvfb screen, x11vnc listener and websockify server are all alive; one with only some of them is listed under `stale` with the failed parts. An empty list means no display is running; start one with display.start.",
         objectSchema(JSONObject()),
         readOnly = true,
     ) { _, _ ->
-        val (displays, error) = runCatching {
-            val (backend, root) = displayBackend()
-            DisplayServer.status(backend, container.paths, root)
-        }.fold(
-            onSuccess = { it to null },
-            onFailure = { emptyList<DisplayServer.State>() to it.message },
-        )
-        fun stateJson(state: DisplayServer.State) = JSONObject()
-            .put("port", state.port)
-            .put("display", ":${state.display}")
-            .put("url", DisplayServer.url(state.port))
-            .put("xvfb", state.xvfb)
-            .put("vnc", state.vnc)
-            .put("websockify", state.web)
-            .put("ready", state.ready)
-            .put("stale", state.stale)
-            .put("failed", JSONArray(state.failed))
+        val displays = runCatching { displayStates() }
+            .getOrElse { throw IllegalStateException(it.message ?: "Could not read the display registry") }
         val ready = displays.filter { it.ready }
         JSONObject()
+            .put("ids", JSONArray(ready.map { it.id }))
             .put("ports", JSONArray(ready.map { it.port }))
             .put("urls", JSONArray(ready.map { DisplayServer.url(it.port) }))
-            .put("displays", JSONArray(displays.map { stateJson(it) }))
-            .put("stale", JSONArray(displays.filter { it.stale }.map { stateJson(it) }))
-            .apply { if (error != null) put("error", error) }
+            .put("displays", JSONArray(displays.map { it.json() }))
+            .put("stale", JSONArray(displays.filter { it.stale }.map { it.json() }))
+    }
+
+    add(
+        "display.input",
+        "display",
+        "Type, tap and scroll on a screen",
+        "Drives a running display the way a person would: click/tap at a point, type text, press a key combination, scroll, or drag. Use it to operate a GUI app the agent started, or to help the user when they ask. Coordinates are pixels on the display (default 1280x800). Requires xdotool in the container; tessera.doctor reports it and tessera.repair can install it.",
+        objectSchema(
+            JSONObject()
+                .put("id", stringProperty("Display id; defaults to the only running display."))
+                .put("action", stringProperty("What to do.", enum = listOf("tap", "type", "key", "scroll", "drag")))
+                .put("x", integerProperty("X for tap, or drag start."))
+                .put("y", integerProperty("Y for tap, or drag start."))
+                .put("to_x", integerProperty("Drag end X."))
+                .put("to_y", integerProperty("Drag end Y."))
+                .put("text", stringProperty("Text to type."))
+                .put("key", stringProperty("Key or combination, e.g. Return, ctrl+c, alt+Tab."))
+                .put("amount", integerProperty("Scroll clicks; positive is up, negative down.", 3)),
+            required = listOf("action"),
+        ),
+    ) { args, _ ->
+        val state = resolveDisplay(args)
+        val action = args.requireString("action")
+        fun num(key: String): Int? = args.optInt(key, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
+        fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
+        val command = when (action) {
+            "tap" -> {
+                val x = num("x") ?: throw IllegalArgumentException("x is required for tap")
+                val y = num("y") ?: throw IllegalArgumentException("y is required for tap")
+                "xdotool mousemove --sync $x $y click 1"
+            }
+            "type" -> {
+                val text = args.optionalString("text") ?: throw IllegalArgumentException("text is required for type")
+                require(text.length <= 4000) { "text is limited to 4000 characters per call" }
+                "xdotool type --delay 12 -- ${q(text)}"
+            }
+            "key" -> {
+                val key = args.optionalString("key") ?: throw IllegalArgumentException("key is required for key")
+                require(key.matches(Regex("[A-Za-z0-9+_\\- ]{1,40}"))) { "key must look like ctrl+c or Return" }
+                "xdotool key -- ${q(key)}"
+            }
+            "scroll" -> {
+                val amount = num("amount") ?: 3
+                require(amount != 0 && amount in -50..50) { "amount must be between -50 and 50" }
+                val button = if (amount > 0) 4 else 5
+                "xdotool click --repeat ${kotlin.math.abs(amount)} $button"
+            }
+            "drag" -> {
+                val x = num("x") ?: throw IllegalArgumentException("x is required for drag")
+                val y = num("y") ?: throw IllegalArgumentException("y is required for drag")
+                val tx = num("to_x") ?: throw IllegalArgumentException("to_x is required for drag")
+                val ty = num("to_y") ?: throw IllegalArgumentException("to_y is required for drag")
+                "xdotool mousemove --sync $x $y mousedown 1 mousemove --sync $tx $ty mouseup 1"
+            }
+            else -> throw IllegalArgumentException("action must be tap, type, key, scroll or drag")
+        }
+        val (backend, root) = displayBackend()
+        val script = """
+            export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin
+            export DISPLAY=:${state.display}
+            if ! command -v xdotool >/dev/null 2>&1; then
+              echo "xdotool is not installed; run tessera.repair with packages=true" >&2
+              exit 127
+            fi
+            $command
+        """.trimIndent()
+        val result = com.daryan.tessera.files.GuestFiles.start(
+            backend, container.paths, emptyList(), root = root,
+            sessionId = DisplayServer.SESSION, network = false, freshTmp = false,
+        ).use { it.run(script) }
+        if (!result.ok) throw IllegalStateException(
+            result.err.ifBlank { result.text }.trim().ifBlank { "Input failed" },
+        )
+        JSONObject()
+            .put("display", state.id)
+            .put("action", action)
+            .put("output", result.text.trim())
     }
 
     // ---- files ----------------------------------------------------------------------------
@@ -557,6 +680,130 @@ internal fun registerAgentTools(bridge: AgentBridge) {
             }
         }
         JSONObject().put("path", file.path).put("bytes", bytes.size)
+    }
+
+    add(
+        "files.stat",
+        "files",
+        "Inspect a phone path",
+        "Type, size, timestamps, permissions and symlink target for one path in shared storage.",
+        objectSchema(
+            JSONObject().put("path", stringProperty("Absolute Android path.")),
+            required = listOf("path"),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val file = allowedFile(bridge, args.requireString("path"))
+        JSONObject()
+            .put("path", file.path)
+            .put("exists", file.exists())
+            .put("type", when {
+                file.isDirectory -> "directory"
+                file.isFile -> "file"
+                file.exists() -> "other"
+                else -> "missing"
+            })
+            .put("size", if (file.exists()) file.length() else JSONObject.NULL)
+            .put("modified", if (file.exists()) file.lastModified() else JSONObject.NULL)
+            .put("readable", file.canRead())
+            .put("writable", file.canWrite())
+            .put("symlink", if (java.nio.file.Files.isSymbolicLink(file.toPath())) file.canonicalPath else JSONObject.NULL)
+    }
+
+    add(
+        "files.delete",
+        "files",
+        "Delete a phone path",
+        "Deletes a file or folder in shared storage. A folder needs recursive=true, so a typo can't empty a directory.",
+        objectSchema(
+            JSONObject()
+                .put("path", stringProperty("Absolute Android path."))
+                .put("recursive", booleanProperty("Delete a folder and everything in it.", false)),
+            required = listOf("path"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val file = allowedFile(bridge, args.requireString("path"))
+        if (!file.exists()) throw IllegalArgumentException("Nothing at ${file.path}")
+        if (file.isDirectory && !args.optBoolean("recursive", false)) {
+            throw IllegalArgumentException("${file.path} is a folder; pass recursive=true")
+        }
+        val deleted = withContext(Dispatchers.IO) { file.deleteRecursively() }
+        if (!deleted) throw IllegalStateException(storageDenied("delete", file.path))
+        JSONObject().put("deleted", file.path)
+    }
+
+    add(
+        "files.move",
+        "files",
+        "Move or rename a phone path",
+        "Moves a file or folder inside shared storage, creating the destination's parents. Fails instead of overwriting unless overwrite=true.",
+        objectSchema(
+            JSONObject()
+                .put("from", stringProperty("Absolute source path."))
+                .put("to", stringProperty("Absolute destination path."))
+                .put("overwrite", booleanProperty("Replace the destination if it exists.", false)),
+            required = listOf("from", "to"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val from = allowedFile(bridge, args.requireString("from"))
+        val to = allowedFile(bridge, args.requireString("to"))
+        if (!from.exists()) throw IllegalArgumentException("Nothing at ${from.path}")
+        if (to.exists() && !args.optBoolean("overwrite", false)) {
+            throw IllegalArgumentException("${to.path} exists; pass overwrite=true")
+        }
+        withContext(Dispatchers.IO) {
+            to.parentFile?.mkdirs()
+            if (to.exists()) to.deleteRecursively()
+            if (!from.renameTo(to)) {
+                from.copyRecursively(to, overwrite = true)
+                from.deleteRecursively()
+            }
+        }
+        JSONObject().put("from", from.path).put("to", to.path)
+    }
+
+    add(
+        "files.search",
+        "files",
+        "Find files by name",
+        "Walks shared storage (or one folder) and returns paths whose name contains the query. Case-insensitive; stops at limit.",
+        objectSchema(
+            JSONObject()
+                .put("path", stringProperty("Folder to start from.", default = "/sdcard"))
+                .put("query", stringProperty("Text to find in the name."))
+                .put("maxDepth", integerProperty("How deep to walk (default 6).", 6))
+                .put("limit", integerProperty("Maximum results (default 100, max 500).", 100)),
+            required = listOf("query"),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val start = allowedFile(bridge, args.optionalString("path") ?: "/sdcard")
+        val query = args.requireString("query").lowercase()
+        val depth = args.optInt("maxDepth", 6).coerceIn(1, 20)
+        val limit = args.optInt("limit", 100).coerceIn(1, 500)
+        val found = JSONArray()
+        withContext(Dispatchers.IO) {
+            fun walk(dir: File, level: Int) {
+                if (found.length() >= limit || level > depth) return
+                val children = runCatching { dir.listFiles() }.getOrNull() ?: return
+                for (child in children) {
+                    if (found.length() >= limit) return
+                    if (child.name.lowercase().contains(query)) {
+                        found.put(
+                            JSONObject()
+                                .put("path", child.path)
+                                .put("directory", child.isDirectory)
+                                .put("size", if (child.isFile) child.length() else JSONObject.NULL),
+                        )
+                    }
+                    if (child.isDirectory && !child.name.startsWith(".")) walk(child, level + 1)
+                }
+            }
+            walk(start, 1)
+        }
+        JSONObject().put("path", start.path).put("query", query).put("count", found.length()).put("results", found)
     }
 
     // ---- the phone itself -----------------------------------------------------------------

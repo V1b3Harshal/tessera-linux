@@ -466,6 +466,11 @@ class GuestFiles private constructor(
                     filesystem = volumes.map { FsGrant(it) } + FsGrant(transfer.invariantSeparatorsPath, TRANSFER),
                     root = root,
                     network = network,
+                    // The session's X socket has to be bound here: display tools (xdotool,
+                    // display.server) run in a one-shot shell and act on a screen whose X
+                    // server outlives it. Without this the socket sits in the shell's tmpfs
+                    // and vanishes when the shell exits.
+                    display = true,
                 ),
             )
             return GuestFiles(GuestShell.start(backend, paths, app, sessionId, freshTmp), transfer, root)

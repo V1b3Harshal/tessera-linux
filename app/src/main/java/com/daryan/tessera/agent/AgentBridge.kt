@@ -92,6 +92,7 @@ class AgentBridge(
         writeToken()
         registerAgentTools(this)
         registerAgentLabTools(this)
+        registerAgentSetupTools(this)
         copyShim()
         recordChangelog()
         startServer()
@@ -217,6 +218,14 @@ class AgentBridge(
                         ),
                     )
                 }
+                "prompts/list" -> ok(id, JSONObject().put("prompts", AgentPrompts.list()))
+                "prompts/get" -> {
+                    val params = request.optJSONObject("params") ?: JSONObject()
+                    val name = params.optString("name")
+                    val prompt = AgentPrompts.get(name, params.optJSONObject("arguments") ?: JSONObject())
+                        ?: return error(id, -32602, "Unknown prompt $name")
+                    ok(id, prompt)
+                }
                 else -> error(id, -32601, "Unknown method $method")
             }
         } catch (t: Throwable) {
@@ -283,6 +292,7 @@ class AgentBridge(
         put(resource("tessera://changelog", "Changelog", "Tools added or changed, newest first, since earlier runs."))
         put(resource("tessera://apps", "Apps", "Launchable Linux apps and shortcuts, with their permissions."))
         put(resource("tessera://info", "Info", "Tessera version, Android version, privilege and backend."))
+        put(resource("tessera://doctor", "Doctor", "The live setup check: bridge, guest, displays, harnesses, Android killers."))
     }
 
     private fun resource(uri: String, name: String, description: String) = JSONObject()
@@ -297,6 +307,7 @@ class AgentBridge(
         "tessera://changelog" -> changelog().toString(2)
         "tessera://apps" -> callForResource("apps.list", JSONObject(), session)
         "tessera://info" -> callForResource("tessera.info", JSONObject(), session)
+        "tessera://doctor" -> callForResource("tessera.doctor", JSONObject(), session)
         else -> throw IllegalArgumentException("Unknown resource $uri")
     }
 
@@ -423,8 +434,24 @@ class AgentBridge(
             }
             target.setExecutable(true, false)
             target.setReadable(true, false)
+            // The guest repair copies this over the harness's wrapper; /run/tessera is the
+            // one folder both sides see.
+            runCatching {
+                val wrapper = File(dir, "camoufox-mcp-server.mjs")
+                val fresh = context.assets.open("agent/camoufox-mcp-server.mjs").use { it.readBytes() }
+                if (!wrapper.exists() || !wrapper.readBytes().contentEquals(fresh)) wrapper.writeBytes(fresh)
+                wrapper.setReadable(true, false)
+            }
             File(dir, "revision").writeText(registry.revision())
         }.onFailure { Log.w(TAG, "couldn't install $SHIM", it) }
+    }
+
+    /** Re-applies the files the guest runs; [registerAgentSetupTools]' repair calls this. */
+    fun repairFiles() {
+        dir.mkdirs()
+        ensureUserFiles()
+        writeToken()
+        copyShim()
     }
 
     private fun writeToken() {

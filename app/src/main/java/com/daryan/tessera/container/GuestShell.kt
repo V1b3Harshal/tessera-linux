@@ -162,7 +162,13 @@ class GuestShell private constructor(private val process: Process) : Closeable {
         ): GuestShell =
             withContext(Dispatchers.IO) {
                 val session = Session(id = sessionId, term = "dumb")
-                for (dir in listOf(paths.sessionTmp(session), paths.sessionShm(session))) {
+                for (dir in listOf(
+                    paths.sessionTmp(session),
+                    paths.sessionShm(session),
+                    // The X socket must live on the app's disk, not in the shell's tmpfs:
+                    // a display outlives this shell, and a later one binds this folder.
+                    paths.x11SocketDir(session),
+                )) {
                     if (freshTmp) dir.deleteRecursively()
                     dir.mkdirs()
                 }

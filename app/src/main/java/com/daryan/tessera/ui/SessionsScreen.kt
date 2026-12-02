@@ -136,8 +136,8 @@ fun SessionsScreen(
 /**
  * The Linux side's own displays: noVNC servers on this phone's loopback (usually x11vnc +
  * websockify, the pair an agent starts for a headless browser or a desktop). Each opens in a
- * Tessera window, so seeing one doesn't mean switching to Chrome. New starts one on a free
- * slot; Stop ends that screen and whatever runs on it.
+ * Tessera window, so seeing one doesn't mean switching to Chrome. New starts one on free
+ * ports; Stop ends that screen and whatever runs on it.
  */
 @Composable
 private fun DisplayCard(
@@ -151,18 +151,23 @@ private fun DisplayCard(
     val ports by produceState<List<Int>>(emptyList()) {
         while (true) {
             value = withContext(Dispatchers.IO) {
-                (6080..6085).filter { port ->
-                    // A display is only openable when its web server and its VNC listener both
-                    // answer; a websockify left alone after x11vnc died shows a dead page
-                    // (bug report, BUG-8). The agent status tool checks Xvfb too.
-                    fun up(p: Int) = runCatching {
-                        java.net.Socket().use {
-                            it.connect(java.net.InetSocketAddress("127.0.0.1", p), 200)
-                            true
-                        }
-                    }.getOrDefault(false)
-                    up(port) && up(5900 + port - 6080)
-                }
+                // The registry is the truth: DisplayServer picks a free X display and free ports
+                // at start, so there is no slot range to scan. A display is only openable when
+                // its web server and VNC listener both answer (BUG-8).
+                fun up(p: Int) = runCatching {
+                    java.net.Socket().use {
+                        it.connect(java.net.InetSocketAddress("127.0.0.1", p), 200)
+                        true
+                    }
+                }.getOrDefault(false)
+                val dir = java.io.File(context.filesDir, "agent/displays")
+                dir.listFiles().orEmpty().mapNotNull { file ->
+                    val parts = runCatching { file.readText().trim().split(Regex("\\s+")) }.getOrNull()
+                        ?: return@mapNotNull null
+                    val port = parts.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+                    val vnc = parts.getOrNull(2)?.toIntOrNull() ?: return@mapNotNull null
+                    port.takeIf { up(port) && up(vnc) }
+                }.sorted()
             }
             delay(3_000)
         }

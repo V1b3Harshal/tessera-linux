@@ -285,7 +285,11 @@ class Mcp:
                     }],
                 })
             elif method == "prompts/list":
-                self.result(request_id, {"prompts": []})
+                raw = self.bridge.request("prompts/list").get("prompts", [])
+                self.result(request_id, {"prompts": raw})
+            elif method == "prompts/get":
+                params = request.get("params") or {}
+                self.result(request_id, self.bridge.request("prompts/get", params))
             elif method in ("notifications/initialized", "notifications/cancelled", "logging/setLevel"):
                 pass
             else:
