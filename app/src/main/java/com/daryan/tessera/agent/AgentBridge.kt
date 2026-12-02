@@ -326,6 +326,8 @@ class AgentBridge(
             // (bug report, BUG-6). A snapshot we can't parse is returned untouched.
             val live = runCatching {
                 JSONObject(text).apply {
+                    put("version", versionName())
+                    put("versionCode", versionCode())
                     put("revision", registry.revision())
                     put(
                         "bridge",
