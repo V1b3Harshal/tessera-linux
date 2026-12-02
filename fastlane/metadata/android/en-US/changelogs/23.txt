@@ -1,0 +1,3 @@
+0.10.2 (alpha)
+- Terminal: long-press selection and copy work again; handles, Copy/More, and drag selection are back.
+- Voice typing keeps working after selecting text.
