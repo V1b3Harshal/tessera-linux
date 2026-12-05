@@ -89,7 +89,14 @@ fun gpuBusy(): Float? = androidx.compose.runtime.produceState<Float?>(null) {
  * memory, how busy the GPU is, and Close all.
  */
 @Composable
-fun TaskSummary(processes: List<GuestProcess>?, running: Int, onCloseAll: () -> Unit, modifier: Modifier = Modifier) {
+fun TaskSummary(
+    processes: List<GuestProcess>?,
+    running: Int,
+    onCloseAll: () -> Unit,
+    /** Browser tabs open alongside the Linux sessions; shown so the page covers both. */
+    browserTabs: Int = 0,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val motion = MaterialTheme.motionScheme
     val total = remember {
@@ -123,10 +130,28 @@ fun TaskSummary(processes: List<GuestProcess>?, running: Int, onCloseAll: () -> 
         Column(Modifier.padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Task manager", style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Task manager", style = MaterialTheme.typography.titleMedium)
+                        if (browserTabs > 0) {
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                LauncherIcons.Globe,
+                                "Browser tabs",
+                                Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "$browserTabs",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            )
+                        }
+                    }
                     Text(
                         when {
                             load == null -> "Measuring…"
+                            load.count == 0 && browserTabs > 0 -> "$browserTabs browser ${if (browserTabs == 1) "tab" else "tabs"} · nothing running in Linux"
                             load.count == 0 -> "Nothing running in Linux"
                             else -> "${load.count} ${if (load.count == 1) "process" else "processes"}"
                         },

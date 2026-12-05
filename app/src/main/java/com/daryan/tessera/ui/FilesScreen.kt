@@ -88,6 +88,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -95,7 +96,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
@@ -122,6 +122,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -130,6 +131,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -208,6 +210,10 @@ fun FilesTopBar(
     val scope = rememberCoroutineScope()
     val inFolder = b.dir != FileBrowser.PLACES
     val motion = MaterialTheme.motionScheme
+    val barColors = TopAppBarDefaults.topAppBarColors(
+        containerColor = Color.Transparent,
+        scrolledContainerColor = Color.Transparent,
+    )
     // Browsing, searching and selecting each have their own bar; one morphs into the next.
     val barMode = when {
         b.selection.isNotEmpty() -> BarMode.SELECT
@@ -231,6 +237,7 @@ fun FilesTopBar(
             val last = remember { mutableIntStateOf(count) }
             SideEffect { if (count > 0) last.intValue = count }
             TopAppBar(
+                colors = barColors,
                 navigationIcon = { IconButton(onClick = { b.selection = emptySet() }) { Icon(Icons.Rounded.Close, "Clear selection") } },
                 title = {
                     AnimatedContent(
@@ -290,6 +297,7 @@ fun FilesTopBar(
             val focus = remember { FocusRequester() }
             LaunchedEffect(Unit) { focus.requestFocus() }
             TopAppBar(
+                colors = barColors,
                 navigationIcon = { IconButton(onClick = b::closeSearch) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Close search") } },
                 title = {
                     val q = b.query.orEmpty()
@@ -319,10 +327,18 @@ fun FilesTopBar(
         }
         BarMode.BROWSE -> {
             var more by remember { mutableStateOf(false) }
+            val title = if (inFolder) prettyName(b.dir, b.dir.substringAfterLast('/').ifEmpty { "Linux" }) else "Files"
+            val subtitle = if (!inFolder) {
+                "Android and Linux"
+            } else {
+                val path = prettyPath(b.dir)
+                // The root of a place is already named by the title; count what's in it instead.
+                if (path == title) "${b.entries.size} items" else path
+            }
             TopAppBar(
+                colors = barColors,
                 navigationIcon = { IconButton(onClick = onMenu) { Icon(Icons.Rounded.Menu, "Configuration") } },
                 title = {
-                    val title = if (inFolder) prettyName(b.dir, b.dir.substringAfterLast('/').ifEmpty { "Linux" }) else "Files"
                     AnimatedContent(
                         targetState = title,
                         transitionSpec = {
@@ -332,7 +348,7 @@ fun FilesTopBar(
                         label = "folderTitle",
                     ) { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 },
-                subtitle = { Text(if (inFolder) prettyPath(b.dir) else "Android and Linux", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                subtitle = { Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 actions = {
                     if (inFolder) {
                         IconButton(onClick = b::openSearch) { Icon(LauncherIcons.Search, "Search") }
@@ -477,7 +493,7 @@ fun FilesScreen(
             PickFolderBar(app, pickDir, { onPickFolder(pickDir) }, onCancelPick)
         }
         AnimatedVisibility(
-            visible = b.dir != FileBrowser.PLACES,
+            visible = b.dir != FileBrowser.PLACES && b.query == null && b.selection.isEmpty(),
             enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
             exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
         ) {
@@ -714,7 +730,11 @@ private fun PathBar(b: FileBrowser, onOpen: (String) -> Unit) {
     val motion = MaterialTheme.motionScheme
     val crumbs = remember(b.dir, b.storage) { crumbs(b.dir, b.storage) }
     val scroll = rememberScrollState()
-    LaunchedEffect(b.dir) { scroll.animateScrollTo(scroll.maxValue, motion.defaultSpatialSpec()) }
+    // Let the crumbs lay out first, then show the deepest one; otherwise maxValue is still 0.
+    LaunchedEffect(b.dir) {
+        withFrameNanos { }
+        scroll.animateScrollTo(scroll.maxValue, motion.defaultSpatialSpec())
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 8.dp, vertical = 2.dp),
@@ -728,7 +748,7 @@ private fun PathBar(b: FileBrowser, onOpen: (String) -> Unit) {
                     enter = expandHorizontally(motion.defaultSpatialSpec(), expandFrom = Alignment.Start) + fadeIn(motion.defaultEffectsSpec()),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Crumb(title, null, current = i == crumbs.lastIndex) { onOpen(path) }
                     }
                 }
@@ -841,7 +861,7 @@ private fun SpaceCard(title: String, space: com.daryan.tessera.files.Space?, ico
                 Icon(icon, null)
                 Spacer(Modifier.width(12.dp))
                 Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                Icon(Icons.Rounded.KeyboardArrowRight, null)
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
             }
             if (space != null && space.total > 0) {
                 Spacer(Modifier.height(14.dp))
@@ -921,7 +941,7 @@ private fun FileList(b: FileBrowser, items: List<FileEntry>, bottom: androidx.co
     val context = LocalContext.current
     val deep = b.query != null && b.deepSearch
     val selecting = b.selection.isNotEmpty()
-    LazyColumn(contentPadding = PaddingValues(bottom = bottom + 96.dp), modifier = Modifier.fillMaxSize()) {
+    LazyColumn(contentPadding = PaddingValues(top = 4.dp, bottom = bottom + 96.dp), modifier = Modifier.fillMaxSize()) {
         items(items, key = { it.path }, contentType = { "file" }) { e ->
             val selected = e.path in b.selection
             val interaction = remember { MutableInteractionSource() }
@@ -950,7 +970,7 @@ private fun FileList(b: FileBrowser, items: List<FileEntry>, bottom: androidx.co
                         onClick = { if (selecting) b.toggle(e.path) else onOpen(e) },
                         onLongClick = { b.toggle(e.path) },
                     )
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 FileIcon(b, e, 44.dp, selected)
                 Spacer(Modifier.width(16.dp))
@@ -1449,15 +1469,18 @@ fun editorFile(e: FileEntry) = ConfigFile("Files", e.name, e.path, prettyPath(e.
 // ---- Helpers ----
 
 /** Paths the way people know them: the phone's storage and the home folder by name. */
-fun prettyPath(path: String): String = when {
-    path == FileBrowser.PHONE -> "Phone storage"
-    path.startsWith(FileBrowser.PHONE + "/") -> "Phone storage" + path.removePrefix(FileBrowser.PHONE)
-    path == FileBrowser.HOME -> "Home"
-    path.startsWith(FileBrowser.HOME + "/") -> "Home" + path.removePrefix(FileBrowser.HOME)
-    else -> path
+fun prettyPath(path: String): String {
+    val p = FileBrowser.normalize(path)
+    return when {
+        p == FileBrowser.PHONE -> "Phone storage"
+        p.startsWith(FileBrowser.PHONE + "/") -> "Phone storage" + p.removePrefix(FileBrowser.PHONE)
+        p == FileBrowser.HOME -> "Home"
+        p.startsWith(FileBrowser.HOME + "/") -> "Home" + p.removePrefix(FileBrowser.HOME)
+        else -> p
+    }
 }
 
-private fun prettyName(path: String, name: String) = when (path) {
+private fun prettyName(path: String, name: String) = when (FileBrowser.normalize(path)) {
     FileBrowser.PHONE -> "Phone storage"
     FileBrowser.HOME -> "Home"
     "/" -> "Linux"
@@ -1466,14 +1489,15 @@ private fun prettyName(path: String, name: String) = when (path) {
 
 /** Steps from the place [path] is in down to it, as (title, path). */
 private fun crumbs(path: String, volumes: List<com.daryan.tessera.files.Volume>): List<Pair<String, String>> {
+    val normalized = FileBrowser.normalize(path)
     val (rootTitle, rootPath) = when {
-        path.startsWith(FileBrowser.PHONE) -> "Phone storage" to FileBrowser.PHONE
-        volumes.any { !it.primary && (path == it.path || path.startsWith(it.path + "/")) } ->
-            volumes.first { !it.primary && (path == it.path || path.startsWith(it.path + "/")) }.let { it.title to it.path }
-        path.startsWith(FileBrowser.HOME) -> "Home" to FileBrowser.HOME
+        normalized.startsWith(FileBrowser.PHONE) -> "Phone storage" to FileBrowser.PHONE
+        volumes.any { !it.primary && (normalized == it.path || normalized.startsWith(it.path + "/")) } ->
+            volumes.first { !it.primary && (normalized == it.path || normalized.startsWith(it.path + "/")) }.let { it.title to it.path }
+        normalized.startsWith(FileBrowser.HOME) -> "Home" to FileBrowser.HOME
         else -> "Linux" to "/"
     }
-    val rest = path.removePrefix(rootPath).trim('/').split('/').filter { it.isNotEmpty() }
+    val rest = normalized.removePrefix(rootPath).trim('/').split('/').filter { it.isNotEmpty() }
     return buildList {
         add(rootTitle to rootPath)
         var at = rootPath.trimEnd('/')

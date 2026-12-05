@@ -40,7 +40,10 @@ class ShortcutsTest {
 
         val plain = Shortcut("q", "Plain", "opencode").toManifest()
         assertEquals(null, plain.cwd)
-        assertTrue(plain.permissions.filesystem.isEmpty())
+        // Phone storage comes with every shortcut unless it's turned off.
+        assertTrue(plain.permissions.filesystem.any { it.mountAt == Shortcut.PHONE_DIR })
+        val noStorage = Shortcut("r", "No storage", "opencode", storage = false).toManifest()
+        assertTrue(noStorage.permissions.filesystem.isEmpty())
 
         assertEquals(Shortcut.PHONE_DIR + "/x", Shortcut.guestFolder(Shortcut.PHONE_PATH + "/x"))
         assertEquals(null, Shortcut.guestFolder("/sdcard/x"))

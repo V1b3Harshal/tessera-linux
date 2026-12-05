@@ -83,3 +83,12 @@ internal fun integerProperty(description: String, default: Int? = null): JSONObj
     JSONObject().put("type", "integer").put("description", description).apply {
         if (default != null) put("default", default)
     }
+
+internal fun arrayProperty(description: String, itemType: String = "string"): JSONObject =
+    JSONObject().put("type", "array").put("description", description)
+        .put("items", JSONObject().put("type", itemType))
+
+internal fun numberProperty(description: String, default: Double? = null): JSONObject =
+    JSONObject().put("type", "number").put("description", description).apply {
+        if (default != null) put("default", default)
+    }

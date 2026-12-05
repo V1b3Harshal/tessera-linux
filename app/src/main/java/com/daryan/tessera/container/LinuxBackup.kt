@@ -32,6 +32,29 @@ object LinuxBackup {
         "tessera-backup 1\nengine=proot\npath=$rootfs\nabi=$abi\n"
 
     /**
+     * Which engine made the backup [input] holds, read from its first tar entry: "proot" for a
+     * backup whose first entry is its marker, "chroot" for a tree tarred from ".". Null when the
+     * file isn't a gzipped tar at all. Reads only the first two blocks.
+     */
+    fun engineOf(input: InputStream): String? = runCatching {
+        GZIPInputStream(input.buffered(1 shl 16), 1 shl 16).use { tar ->
+            val first = ByteArray(2 * BLOCK)
+            var n = 0
+            while (n < first.size) {
+                val r = tar.read(first, n, first.size - n)
+                if (r < 0) break
+                n += r
+            }
+            val name = String(first, 0, minOf(100, n), Charsets.ISO_8859_1).substringBefore('\u0000')
+            when {
+                name == MARKER || name.endsWith("/$MARKER") -> "proot"
+                name == "." || name.startsWith("./") -> "chroot"
+                else -> null
+            }
+        }
+    }.getOrNull()
+
+    /**
      * Why the backup that starts with [first] (its first two tar blocks) can't be put back at
      * [rootfs] on a phone of [abi], or null when it can.
      */
@@ -151,8 +174,9 @@ object LinuxBackup {
         val drain = Thread { runCatching { tar.errorStream.bufferedReader().forEachLine { if (errors.length < 4000) errors.appendLine(it) } } }.apply { start() }
         try {
             var read = 0L
-            // Quick rather than small: a system is gigabytes, and most of it is already compressed.
-            val gzip = object : GZIPOutputStream(out, 1 shl 16) { init { def.setLevel(Deflater.BEST_SPEED) } }
+            // Smaller on the phone's storage: a system is gigabytes, and the backup is a file
+            // people keep. Byte-for-byte verification is not needed; gzip checks it on restore.
+            val gzip = object : GZIPOutputStream(out, 1 shl 16) { init { def.setLevel(Deflater.DEFAULT_COMPRESSION) } }
             gzip.use { to ->
                 val buf = ByteArray(1 shl 16)
                 tar.inputStream.use { from ->

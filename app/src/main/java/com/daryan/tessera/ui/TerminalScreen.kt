@@ -13,6 +13,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -30,6 +32,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +47,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +82,8 @@ fun TerminalScreen(
     val applied = remember { mutableStateOf<TerminalStyle?>(null) }
     val modifiers = remember { Modifiers() }
     var view by remember { mutableStateOf<TerminalView?>(null) }
+    var header by rememberSaveable { mutableStateOf(true) }
+    var keys by rememberSaveable { mutableStateOf(true) }
 
     DisposableEffect(session.session.id, view) {
         val v = view
@@ -100,31 +107,64 @@ fun TerminalScreen(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 2.dp),
         ) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
             }
-            Column(Modifier.weight(1f)) {
-                Text(session.app.name, color = Color.White, style = MaterialTheme.typography.titleMedium)
+            if (header) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .padding(end = 6.dp)
+                                .size(7.dp)
+                                .background(
+                                    if (session.running) Color(0xFF66D97C) else Color.White.copy(alpha = 0.3f),
+                                    CircleShape,
+                                ),
+                        )
+                        Text(
+                            session.app.name,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                        )
+                    }
+                    Text(
+                        session.title ?: if (session.running) session.backend else session.statusLabel,
+                        color = Color.White.copy(alpha = 0.55f),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                }
+                if (session.running) {
+                    // Two separate acts: put the terminal away, or end the session and its process.
+                    IconButton(onClick = onBack) {
+                        Icon(LauncherIcons.Minimize, "Minimize", tint = Color.White.copy(alpha = 0.8f))
+                    }
+                    IconButton(onClick = onStop) { Icon(Icons.Rounded.Close, "End session", tint = Color.White.copy(alpha = 0.8f)) }
+                }
+            } else {
                 Text(
-                    session.title ?: if (session.running) session.backend else session.statusLabel,
-                    color = Color.White.copy(alpha = 0.6f),
-                    style = MaterialTheme.typography.bodySmall,
+                    session.app.name,
+                    color = Color.White.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
+                    modifier = Modifier.weight(1f),
                 )
             }
-            if (session.running) {
-                FilledTonalButton(onClick = onStop, modifier = Modifier.padding(end = 8.dp)) {
-                    Icon(Icons.Rounded.Close, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Stop")
-                }
+            IconButton(onClick = { header = !header }) {
+                Icon(
+                    if (header) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    if (header) "Hide header" else "Show header",
+                    tint = Color.White.copy(alpha = 0.7f),
+                )
             }
         }
 
         AndroidView(
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 4.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             factory = { ctx ->
                 val term = TerminalView(ctx, null).apply {
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -166,6 +206,8 @@ fun TerminalScreen(
 
         ExtraKeys(
             modifiers,
+            expanded = keys,
+            onToggle = { keys = !keys },
             onKey = { code -> view?.let { sendKey(it, code) } },
             onText = { text -> view?.let { sendText(it, text) } },
         )
@@ -205,18 +247,31 @@ private val Text = listOf(
 )
 
 @Composable
-private fun ExtraKeys(modifiers: Modifiers, onKey: (Int) -> Unit, onText: (String) -> Unit) {
+private fun ExtraKeys(
+    modifiers: Modifiers,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onKey: (Int) -> Unit,
+    onText: (String) -> Unit,
+) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
+        Key(if (expanded) "⌄" else "⌃", toggled = !expanded) { onToggle() }
         Key("CTRL", toggled = modifiers.ctrl) { modifiers.ctrl = !modifiers.ctrl }
         Key("ALT", toggled = modifiers.alt) { modifiers.alt = !modifiers.alt }
-        Keys.forEach { (label, code) -> Key(label) { onKey(code) } }
-        Text.forEach { (label, text) -> Key(label) { onText(text) } }
+        if (expanded) {
+            Keys.forEach { (label, code) -> Key(label) { onKey(code) } }
+            Text.forEach { (label, text) -> Key(label) { onText(text) } }
+        } else {
+            // The handful a phone keyboard can't reach; everything else is one tap away.
+            listOf("ESC" to KeyEvent.KEYCODE_ESCAPE, "TAB" to KeyEvent.KEYCODE_TAB).forEach { (label, code) -> Key(label) { onKey(code) } }
+            listOf("^C" to "\u0003", "^D" to "\u0004", "|" to "|", "~" to "~").forEach { (label, text) -> Key(label) { onText(text) } }
+        }
     }
 }
 

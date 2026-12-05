@@ -28,7 +28,7 @@ This matters, because it is unusual:
 
 ## How Tessera runs an app
 
-One container per app, started by Tessera's session manager, in one of three engines:
+One container per app, started by Tessera's session manager, in one of two engines:
 
 **PRoot mode** (the default, no root). A `proot` process rewrites filesystem paths with ptrace.
 Every process still runs as the Android app's own uid, so it confines what an app *sees*, not what
@@ -40,23 +40,7 @@ app was granted. Anything else on the phone is simply absent.
 namespace when network is not granted, a minimal `/dev`, and the app dropped to an unprivileged uid
 with `setpriv`. Here the kernel enforces the manifest. Faster, too.
 
-**Droidspaces mode** (needs root and [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)).
-The apps run inside a container the user made with Droidspaces and picked in Setup; Tessera starts
-each with `droidspaces --name=<container> run`, around `enter.sh` (assets/droidspaces), which does
-what chroot mode does but inside the container: a private mount namespace (and network namespace
-without network), then `setpriv` to the app's uid. Tessera's session folders are bound into the
-container at `/mnt/tessera` when it boots (set up once from Setup, which edits the container's
-`bind_mounts` and restarts it). Folder grants only reach the app if the container can see them
-(Android storage on, or its own binds). Only Debian-family containers (Debian, Ubuntu and their
-derivatives) are supported; Setup shows each container's system and blocks the rest. The Apps tab
-lists only what that container has (an entry's program, else its packages); the Store reads the
-catalog of the container's own system (Ubuntu's for Ubuntu). Launches need util-linux in the
-container, which Setup can install. In derivatives (Kali) Tessera may add Debian 13's sources,
-pinned at priority 50 (`/etc/apt/sources.list.d/tessera-debian.sources`,
-`/etc/apt/preferences.d/tessera-debian`), for packages the system lacks. No phone adb in this
-engine yet. See docs/DROIDSPACES.md.
-
-In both modes a GUI app gets **its own X server** (a Termux:X11 fork) and its own `DISPLAY`, with
+In either engine a GUI app gets **its own X server** (a Termux:X11 fork) and its own `DISPLAY`, with
 `matchbox-window-manager` keeping it fullscreen. Tessera follows the X windows and gives each one an
 Android task, which is why one app can own several Recents cards.
 

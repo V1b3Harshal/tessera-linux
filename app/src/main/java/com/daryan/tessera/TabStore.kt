@@ -49,6 +49,23 @@ class TabStore(context: Context) {
 
     fun remove(name: String) = edit { tabs -> tabs.filterNot { it.name == name } }
 
+    /** Replaces a tab's apps, or creates it; blank names are ignored. */
+    fun save(name: String, appIds: List<String>) = edit { tabs ->
+        val n = name.trim()
+        if (n.isEmpty()) tabs
+        else if (tabs.any { it.name == n }) tabs.map { if (it.name == n) it.copy(appIds = appIds.distinct()) else it }
+        else tabs + CustomTab(n, appIds.distinct())
+    }
+
+    fun setPinned(appIds: List<String>) = replace(_pinned, KEY_PINNED, appIds.distinct())
+
+    fun setFavorites(appIds: List<String>) = replace(_favorites, KEY_FAVORITES, appIds.distinct())
+
+    private fun replace(flow: MutableStateFlow<List<String>>, key: String, ids: List<String>) {
+        flow.update { ids }
+        prefs.edit().putString(key, Json.encodeToString(flow.value)).apply()
+    }
+
     fun toggle(tab: String, appId: String) = edit { tabs ->
         tabs.map {
             if (it.name != tab) it

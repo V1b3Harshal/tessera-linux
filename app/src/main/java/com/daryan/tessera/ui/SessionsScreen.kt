@@ -44,7 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import com.daryan.tessera.DisplayViewerActivity
+import com.daryan.tessera.browser.WebSurfaceActivity
 import com.daryan.tessera.container.RunningSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -69,19 +69,30 @@ fun SessionsScreen(
     /** What an ended session said it was missing, when a package would bring it. */
     missingFor: (RunningSession) -> com.daryan.tessera.store.Missing? = { null },
     onInstallMissing: (com.daryan.tessera.container.PermissionManifest, com.daryan.tessera.store.Missing) -> Unit = { _, _ -> },
-    /** Starts a fresh Linux display, or ends the one answering on this port. */
-    onStartDisplay: () -> Unit = {},
-    onStopDisplay: (Int) -> Unit = {},
-    displayStarting: Boolean = false,
-    displayStoppingPort: Int? = null,
+    /** Browser tabs, so the tab is the one place that shows everything open. */
 ) {
+    val browser by produceState(emptyList<BrowserRow>()) {
+        while (true) {
+            value = com.daryan.tessera.browser.WebBrowser.all().map { surface ->
+                BrowserRow(
+                    id = surface.id,
+                    title = surface.title().ifBlank { "New tab" },
+                    url = surface.url(),
+                    display = surface.kind == WebSurfaceActivity.KIND_DISPLAY,
+                    active = surface.id == com.daryan.tessera.browser.WebBrowser.activeId(),
+                    surface = surface,
+                )
+            }
+            delay(1_500)
+        }
+    }
     val ids = sessions.map { it.session.id }.toSet()
     // Linux work that isn't an app the user opened: the Files tab's shells, apt.
     val background = processes.orEmpty().filter { it.session !in ids }.groupBy { it.session }
-    if (sessions.isEmpty() && background.isEmpty()) {
+    if (sessions.isEmpty() && background.isEmpty() && browser.isEmpty()) {
         EmptyState(
             title = "No sessions running",
-            body = "Open an app from the Apps tab. Running apps stay here, even when you leave.",
+            body = "Open an app from Apps, or a page from the Browser. Everything stays here when you leave.",
             padding = padding,
         )
         return
@@ -97,16 +108,18 @@ fun SessionsScreen(
         modifier = Modifier.fillMaxSize(),
     ) {
         item(key = "summary") {
-            TaskSummary(processes, running = sessions.count { it.running }, onCloseAll = onCloseAll, modifier = Modifier.animateItem())
-        }
-        item(key = "displays") {
-            DisplayCard(
+            TaskSummary(
+                processes,
+                running = sessions.count { it.running },
+                onCloseAll = onCloseAll,
+                browserTabs = browser.size,
                 modifier = Modifier.animateItem(),
-                onStart = onStartDisplay,
-                onStop = onStopDisplay,
-                starting = displayStarting,
-                stoppingPort = displayStoppingPort,
             )
+        }
+        if (browser.isNotEmpty()) {
+            item(key = "browser") {
+                BrowserCard(browser, modifier = Modifier.animateItem())
+            }
         }
         items(sessions.asReversed(), key = { it.session.id }) { s ->
             val mine = processes?.filter { it.session == s.session.id }
@@ -133,45 +146,18 @@ fun SessionsScreen(
     }
 }
 
-/**
- * The Linux side's own displays: noVNC servers on this phone's loopback (usually x11vnc +
- * websockify, the pair an agent starts for a headless browser or a desktop). Each opens in a
- * Tessera window, so seeing one doesn't mean switching to Chrome. New starts one on free
- * ports; Stop ends that screen and whatever runs on it.
- */
+/** The browser's open tabs, with their addresses, so Sessions shows everything that is open. */
+private data class BrowserRow(
+    val id: String,
+    val title: String,
+    val url: String,
+    val display: Boolean,
+    val active: Boolean,
+    val surface: com.daryan.tessera.browser.WebBrowser.Surface?,
+)
+
 @Composable
-private fun DisplayCard(
-    modifier: Modifier = Modifier,
-    onStart: () -> Unit = {},
-    onStop: (Int) -> Unit = {},
-    starting: Boolean = false,
-    stoppingPort: Int? = null,
-) {
-    val context = LocalContext.current
-    val ports by produceState<List<Int>>(emptyList()) {
-        while (true) {
-            value = withContext(Dispatchers.IO) {
-                // The registry is the truth: DisplayServer picks a free X display and free ports
-                // at start, so there is no slot range to scan. A display is only openable when
-                // its web server and VNC listener both answer (BUG-8).
-                fun up(p: Int) = runCatching {
-                    java.net.Socket().use {
-                        it.connect(java.net.InetSocketAddress("127.0.0.1", p), 200)
-                        true
-                    }
-                }.getOrDefault(false)
-                val dir = java.io.File(context.filesDir, "agent/displays")
-                dir.listFiles().orEmpty().mapNotNull { file ->
-                    val parts = runCatching { file.readText().trim().split(Regex("\\s+")) }.getOrNull()
-                        ?: return@mapNotNull null
-                    val port = parts.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
-                    val vnc = parts.getOrNull(2)?.toIntOrNull() ?: return@mapNotNull null
-                    port.takeIf { up(port) && up(vnc) }
-                }.sorted()
-            }
-            delay(3_000)
-        }
-    }
+private fun BrowserCard(tabs: List<BrowserRow>, modifier: Modifier = Modifier) {
     Surface(
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -179,55 +165,55 @@ private fun DisplayCard(
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Displays", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                FilledTonalButton(onClick = onStart, enabled = !starting && stoppingPort == null) {
-                    Text(if (starting) "Starting…" else "New")
-                }
-            }
-            Text(
-                "Linux screens this phone is serving. Open one in its own window; Stop ends it.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (ports.isEmpty()) {
-                Spacer(Modifier.height(12.dp))
+                Icon(LauncherIcons.Globe, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text("Browser", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Text(
-                    "No display is running. New starts one, or an agent can start one when it needs a screen.",
-                    style = MaterialTheme.typography.bodySmall,
+                    if (tabs.isEmpty()) "No tabs" else "${tabs.size} ${if (tabs.size == 1) "tab" else "tabs"}",
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            ports.forEach { port ->
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "127.0.0.1:$port",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (stoppingPort == port) {
-                        Text(
-                            "Stopping…",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            tabs.forEach { tab ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).clickable {
+                            com.daryan.tessera.browser.WebBrowser.activate(tab.id)
+                            com.daryan.tessera.browser.WebBrowser.host?.bringToFront()
+                        }.padding(vertical = 8.dp),
+                    ) {
+                        Icon(
+                            if (tab.display) LauncherIcons.Monitor else LauncherIcons.Globe,
+                            null,
+                            Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    } else {
-                        ConfirmButton(
-                            "Stop",
-                            onConfirm = { onStop(port) },
-                            enabled = stoppingPort == null,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    FilledTonalButton(
-                        onClick = {
-                            DisplayViewerActivity.open(
-                                context,
-                                com.daryan.tessera.container.DisplayServer.url(port) + "&show_dot=true",
-                                "Display $port",
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                tab.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (tab.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
                             )
-                        },
-                    ) { Text("Open") }
+                            Text(
+                                (if (tab.display) "Linux screen · " else "") + tab.url.ifBlank { "about:blank" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (tab.active) {
+                        Text("Open", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    IconButton(onClick = { tab.surface?.close?.invoke() }) {
+                        Icon(Icons.Rounded.Close, "Close tab", Modifier.size(18.dp))
+                    }
                 }
             }
         }

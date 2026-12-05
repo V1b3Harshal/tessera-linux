@@ -49,6 +49,8 @@ fun FolderPickerDialog(
     browser: FileBrowser,
     start: String = "",
     title: String = "Start folder",
+    /** Also list files, and pick one instead of the folder itself. */
+    pickFile: Boolean = false,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -102,7 +104,7 @@ fun FolderPickerDialog(
                             modifier = Modifier.align(Alignment.Center).padding(16.dp),
                         )
                         else -> {
-                            val folders = entries.filter { it.isDir && !it.hidden }
+                            val folders = entries.filter { !it.hidden && (it.isDir || pickFile) }
                             if (folders.isEmpty()) {
                                 Text(
                                     "No folders here",
@@ -117,10 +119,13 @@ fun FolderPickerDialog(
                                             verticalAlignment = Alignment.CenterVertically,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable { dir = e.path }
+                                                .clickable {
+                                                    if (e.isDir) dir = e.path
+                                                    else onPick(e.path)
+                                                }
                                                 .padding(horizontal = 8.dp, vertical = 12.dp),
                                         ) {
-                                            Icon(LauncherIcons.Folder, null, Modifier.size(20.dp))
+                                            Icon(if (e.isDir) LauncherIcons.Folder else LauncherIcons.File, null, Modifier.size(20.dp))
                                             Spacer(Modifier.width(12.dp))
                                             Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
@@ -132,7 +137,9 @@ fun FolderPickerDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onPick(dir) }) { Text("Use this folder") } },
+        confirmButton = {
+            if (!pickFile) TextButton(onClick = { onPick(dir) }) { Text("Use this folder") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

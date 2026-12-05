@@ -40,6 +40,8 @@ data class PermissionManifest(
     val desktop: Boolean = false,
     /** A Flathub app: where its files are and what to run; see [FlatpakRef]. */
     val flatpak: FlatpakRef? = null,
+    /** A web UI this app serves while it runs; null when it has none. */
+    val web: WebUi? = null,
 ) {
     fun validate(): List<String> = buildList {
         if (!ID.matches(id)) add("id '$id' must match ${ID.pattern}")
@@ -55,6 +57,7 @@ data class PermissionManifest(
         permissions.devices.forEach {
             if (!it.startsWith("/dev/") || ".." in it) add("device '$it' must be a path under /dev/")
         }
+        web?.let { addAll(it.validate()) }
     }
 
     companion object {
@@ -64,6 +67,30 @@ data class PermissionManifest(
         private val json = Json { ignoreUnknownKeys = true }
 
         fun parse(text: String): PermissionManifest = json.decodeFromString(serializer(), text)
+    }
+}
+
+/**
+ * A web UI an app serves on loopback while it runs. [port] 0 means find the session's listening
+ * port; a fixed one is for servers that always bind the same place. [startCommand] is optional:
+ * when set, Tessera can start the UI without a terminal first.
+ */
+@Serializable
+data class WebUi(
+    val port: Int = 0,
+    val path: String = "/",
+    val startCommand: String = "",
+    /** none, basic or pair; pair means the harness shows its own pairing link. */
+    val auth: String = "none",
+    val username: String = "",
+    val password: String = "",
+) {
+    fun validate(): List<String> = buildList {
+        if (port !in 0..65535) add("web port $port must be between 0 and 65535")
+        if (!path.startsWith("/")) add("web path '$path' must start with /")
+        if (".." in path) add("web path '$path' must not contain ..")
+        if (auth !in setOf("none", "basic", "pair")) add("web auth '$auth' must be none, basic or pair")
+        if (startCommand.isNotBlank() && startCommand.contains('\n')) add("web start command must be one line")
     }
 }
 
@@ -103,6 +130,36 @@ data class Permissions(
      */
     val adb: Boolean = false,
 )
+
+/**
+ * Android's shared storage, and where Linux apps find it. The same folder is mounted twice:
+ * at [GUEST] for the friendly path agents are told about, and at [ANDROID] so tools that use
+ * absolute Android paths (`/storage/emulated/0/DCIM/...`) work unchanged.
+ */
+object PhoneStorage {
+    const val ANDROID = "/storage/emulated/0"
+    const val GUEST = "/home/user/Phone"
+
+    val grants: List<FsGrant>
+        get() = listOf(FsGrant(ANDROID, GUEST), FsGrant(ANDROID, ANDROID))
+}
+
+/** [this] with the whole of Android's shared storage mounted. Existing grants win. */
+fun Permissions.withPhoneStorage(): Permissions {
+    val taken = filesystem.mapTo(HashSet()) { it.mountAt }
+    return copy(filesystem = filesystem + PhoneStorage.grants.filterNot { it.mountAt in taken })
+}
+
+/** [this] without the whole-storage mounts; narrower folder grants are left alone. */
+fun Permissions.withoutPhoneStorage(): Permissions = copy(
+    filesystem = filesystem.filterNot {
+        it.path == PhoneStorage.ANDROID && (it.mountAt == PhoneStorage.GUEST || it.mountAt == PhoneStorage.ANDROID)
+    },
+)
+
+/** Whether apps with [this] see the whole of Android's shared storage at [PhoneStorage.GUEST]. */
+fun Permissions.hasPhoneStorage(): Boolean =
+    filesystem.any { it.path == PhoneStorage.ANDROID && it.mountAt == PhoneStorage.GUEST }
 
 /** Exposes an Android path inside the container. */
 @Serializable

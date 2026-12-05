@@ -6,6 +6,9 @@ package com.daryan.tessera
 import com.daryan.tessera.container.FsGrant
 import com.daryan.tessera.container.PermissionManifest
 import com.daryan.tessera.container.Permissions
+import com.daryan.tessera.container.PhoneStorage
+import com.daryan.tessera.container.WebUi
+import com.daryan.tessera.container.withPhoneStorage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -34,7 +37,7 @@ data class Shortcut(
     /** Distro packages the command needs; offered for install like an app's. */
     val packages: List<String> = emptyList(),
     /** The phone's shared storage, at [PHONE_DIR] inside the container. */
-    val storage: Boolean = false,
+    val storage: Boolean = true,
     /**
      * Where the command starts, as a guest path (/home/user/Phone/projects). Empty is the
      * user's home. Storage is mounted automatically when it lies under [PHONE_DIR].
@@ -48,6 +51,12 @@ data class Shortcut(
     val advanced: Boolean = false,
     /** The command this starts, for dedupe when a scan finds it again; empty for arbitrary commands. */
     val provides: String = "",
+    /** A web UI this shortcut serves while it runs; null means none. */
+    val web: WebUi? = null,
+    /** What a tap opens: [KIND_COMMAND], [KIND_FOLDER], [KIND_FILE], [KIND_URL] or [KIND_BROWSER]. */
+    val kind: String = KIND_COMMAND,
+    /** The folder, file or address [kind] opens; unused by commands and the browser. */
+    val target: String = "",
 ) {
     /** The executable a shortcut starts, when its command is one quoted absolute path. */
     val executablePath: String?
@@ -72,28 +81,35 @@ data class Shortcut(
     fun toManifest(tesseraDir: File? = null) = PermissionManifest(
         id = ID_PREFIX + id,
         name = name,
-        description = description.ifEmpty { command.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty() },
+        description = description.ifEmpty {
+            when (kind) {
+                KIND_FOLDER -> "Folder · $target"
+                KIND_FILE -> "File · $target"
+                KIND_URL -> target
+                KIND_BROWSER -> "A blank browser tab"
+                else -> command.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            }
+        },
         category = if (advanced) ADVANCED_TAB else SHORTCUTS_TAB,
         icon = icon,
-        exec = listOf("/bin/bash", "-lc", command),
-        gui = window,
+        // Tiles that open a folder, file or page are handled by the launcher; nothing to run.
+        exec = if (kind == KIND_COMMAND) listOf("/bin/bash", "-lc", command) else listOf("/bin/true"),
+        gui = window && kind == KIND_COMMAND,
         packages = packages,
         cwd = startFolder.ifBlank { null },
         permissions = Permissions(
             network = true,
-            display = window,
-            audio = window,
+            display = window && kind == KIND_COMMAND,
+            audio = window && kind == KIND_COMMAND,
             root = root,
-            filesystem = listOfNotNull(
-                if (storage || startFolder.startsWith(PHONE_DIR)) FsGrant(PHONE_PATH, PHONE_DIR) else null,
-            ),
-        ),
+        ).let { if (storage || startFolder.startsWith(PHONE_DIR)) it.withPhoneStorage() else it },
+        web = web.takeIf { kind == KIND_COMMAND },
     )
 
     companion object {
         /** Android's shared storage, and where a shortcut that asked for it finds it. */
-        const val PHONE_PATH = "/storage/emulated/0"
-        const val PHONE_DIR = "/home/user/Phone"
+        const val PHONE_PATH = PhoneStorage.ANDROID
+        const val PHONE_DIR = PhoneStorage.GUEST
 
         /** A phone folder as the guest sees it, or null when it isn't phone storage. */
         fun guestFolder(androidPath: String?): String? = androidPath?.let { p ->
@@ -104,9 +120,30 @@ data class Shortcut(
             }
         }
 
+        /** The Android path for a picked phone folder, so Files' own browser can open it. */
+        fun androidFolder(guest: String): String = when {
+            guest == PHONE_DIR -> PHONE_PATH
+            guest.startsWith("$PHONE_DIR/") -> PHONE_PATH + guest.removePrefix(PHONE_DIR)
+            else -> guest
+        }
+
         fun isShortcut(app: PermissionManifest) = app.id.startsWith(ID_PREFIX)
 
         fun idOf(app: PermissionManifest) = app.id.removePrefix(ID_PREFIX)
+
+        const val KIND_COMMAND = "command"
+        const val KIND_FOLDER = "folder"
+        const val KIND_FILE = "file"
+        const val KIND_URL = "url"
+        const val KIND_BROWSER = "browser"
+
+        /** The icon a new tile of [kind] starts with. */
+        fun iconFor(kind: String) = when (kind) {
+            KIND_FOLDER -> "folder"
+            KIND_FILE -> "file"
+            KIND_URL, KIND_BROWSER -> "globe"
+            else -> "terminal"
+        }
 
         const val SOURCE_BUILT_IN = "built-in"
         const val SOURCE_DISCOVERED = "discovered"
@@ -159,15 +196,14 @@ fun PermissionManifest.startingIn(folder: String?): PermissionManifest {
     // Not the phone's own storage (an SD card or a USB drive): show it where it is.
     val drive = !phone && (folder == Shortcut.PHONE_PATH || folder.startsWith("${Shortcut.PHONE_PATH}/") ||
         folder.startsWith("/storage/") || folder.startsWith("/sdcard/"))
-    val grant = when {
-        phone && permissions.filesystem.none { it.mountAt == Shortcut.PHONE_DIR } ->
-            FsGrant(Shortcut.PHONE_PATH, Shortcut.PHONE_DIR)
-        drive && permissions.filesystem.none { it.path == folder } -> FsGrant(folder)
-        else -> null
+    val extra = when {
+        phone -> permissions.withPhoneStorage().filesystem.filterNot { it in permissions.filesystem }
+        drive && permissions.filesystem.none { it.path == folder } -> listOf(FsGrant(folder))
+        else -> emptyList()
     }
     return copy(
         cwd = folder,
-        permissions = permissions.copy(filesystem = listOfNotNull(grant) + permissions.filesystem),
+        permissions = permissions.copy(filesystem = extra + permissions.filesystem),
     )
 }
 

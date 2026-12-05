@@ -20,6 +20,7 @@ import com.daryan.tessera.agent.ApprovalRequest
 import com.daryan.tessera.agent.ToolAccess
 import com.daryan.tessera.agent.trimLog
 import com.daryan.tessera.container.Readiness
+import com.daryan.tessera.container.WebPorts
 import com.daryan.tessera.container.ReadinessInput
 import com.daryan.tessera.container.ReadinessSnapshot
 import com.daryan.tessera.store.JobState
@@ -31,15 +32,11 @@ import com.daryan.tessera.files.FileBrowser
 import com.daryan.tessera.files.FilesEngine
 import com.daryan.tessera.files.GuestFiles
 import com.daryan.tessera.files.Program
-import com.daryan.tessera.store.CatalogState
 import com.daryan.tessera.store.Missing
 import com.daryan.tessera.store.MissingPackages
 import com.daryan.tessera.store.QueueAction
 import com.daryan.tessera.store.QueueJob
-import com.daryan.tessera.store.StoreApp
-import com.daryan.tessera.store.StoreCatalog
 import com.daryan.tessera.store.StoreRegistry
-import com.daryan.tessera.store.StoreSource
 import com.daryan.tessera.container.Flatpak
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
@@ -51,16 +48,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import com.daryan.tessera.container.ChrootBackend
 import com.daryan.tessera.container.ChrootSetup
-import com.daryan.tessera.container.ContainerMenu
 import com.daryan.tessera.container.GuestRelease
 import com.daryan.tessera.container.missingPackages
-import com.daryan.tessera.store.CatalogSource
 import com.daryan.tessera.container.ContainerBackend
 import com.daryan.tessera.container.DisplayServer
-import com.daryan.tessera.container.Droidspaces
-import com.daryan.tessera.container.DroidspacesBackend
-import com.daryan.tessera.container.DroidspacesContainer
-import com.daryan.tessera.container.DroidspacesHost
 import com.daryan.tessera.container.DirectConfigStore
 import com.daryan.tessera.container.BASE_LIBRARIES
 import com.daryan.tessera.container.GUI_HELPER_PACKAGES
@@ -73,7 +64,6 @@ import com.daryan.tessera.container.HostProbe
 import com.daryan.tessera.container.HostStatus
 import com.daryan.tessera.container.InstallState
 import com.daryan.tessera.container.LinuxUpdate
-import com.daryan.tessera.container.LinuxUpdateState
 import com.daryan.tessera.container.LinuxTools
 import com.daryan.tessera.container.PackageInstall
 import com.daryan.tessera.container.PermissionManifest
@@ -87,6 +77,8 @@ import com.daryan.tessera.container.PhoneAdb
 import com.daryan.tessera.container.ProotBackend
 import com.daryan.tessera.container.UsbBridge
 import com.daryan.tessera.container.Permissions
+import com.daryan.tessera.container.hasPhoneStorage
+import com.daryan.tessera.container.withPhoneStorage
 import com.daryan.tessera.container.RunningSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -135,8 +127,6 @@ internal fun sameApp(a: PermissionManifest, b: PermissionManifest): Boolean {
 enum class BackendMode(val label: String, val short: String) {
     PROOT("PRoot", "PRoot"),
     CHROOT("Chroot (root)", "Chroot"),
-    /** A container the user made with Droidspaces; which one is [LauncherViewModel.selectContainer]'s. */
-    DROIDSPACES("Droidspaces (root)", "Droidspaces"),
 }
 
 /** A launcher tab: either a category from the manifests or one the user made. */
@@ -148,12 +138,15 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     private val container = (app as LauncherApplication).container
     val paths = container.paths
     private val probe = HostProbe(paths)
-    val tabStore = TabStore(app)
+    val tabStore = container.tabStore
     val homeLayout = HomeLayoutStore(app)
     val sessions = container.sessions
     val installState: StateFlow<InstallState> = container.installer.state
 
     private val prefs = app.getSharedPreferences("launcher", Context.MODE_PRIVATE)
+    // Whether the mode is the user's explicit pick: then finding the other engine installed must
+    // not override it. Only the reinstall auto-follow is skipped, never a mode the system can't run.
+    private var modeChosen = prefs.getBoolean(KEY_MODE_CHOSEN, false)
     private val _mode = MutableStateFlow(
         runCatching { BackendMode.valueOf(prefs.getString(KEY_MODE, null)!!) }.getOrDefault(BackendMode.PROOT),
     )
@@ -171,24 +164,11 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             bundled + user.filterNot { u -> bundled.any { it.id == u.id } } + shortcuts.map(::shortcutManifest)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, bundled + container.shortcuts.shortcuts.value.map(::shortcutManifest))
 
-    /** Of [entries]' programs, those in the picked Droidspaces container; null outside that mode or until checked. */
-    private val _containerPrograms = MutableStateFlow<Set<String>?>(null)
-
-    /** What the picked Droidspaces container has, for its menu; null in the other modes, which list every entry. */
-    private val containerMenu: StateFlow<ContainerMenu?> =
-        combine(_mode, _containerPrograms, container.registry.installed, container.registry.flatpaks) { mode, programs, installed, flatpaks ->
-            if (mode == BackendMode.DROIDSPACES) ContainerMenu(programs, installed, flatpaks) else null
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    /**
-     * The launcher's apps as their manifests describe them: [entries] plus the system's own menu
-     * entries. A Droidspaces container lists only what it has, being the user's own system.
-     */
+    /** The launcher's apps as their manifests describe them: [entries] plus the system's own menu entries. */
     private val manifests: StateFlow<List<PermissionManifest>> =
-        combine(entries, container.systemApps.apps, containerMenu) { all, system, menu ->
-            val known = if (menu == null) all else all.filter(menu::has)
-            known + newSystemApps(system, known)
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, if (_mode.value == BackendMode.DROIDSPACES) emptyList() else entries.value)
+        combine(entries, container.systemApps.apps) { all, system ->
+            all + newSystemApps(system, all)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, entries.value)
 
     /**
      * The container's own menu entries, minus what the launcher lists already: same name, or
@@ -212,16 +192,9 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         val status = _status.value ?: return
         // Each mode lists its own system's apps; chroot's is read through su.
         val su = status.su
-        val dsRoot = droidspacesRoot(status)
         when {
             _mode.value == BackendMode.PROOT && status.prootRootfs ->
                 viewModelScope.launch { container.systemApps.scan(paths.prootRootfs) }
-            _mode.value == BackendMode.DROIDSPACES && su != null && dsRoot != null -> {
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (!force && now - chrootScannedAt < 60_000) return
-                chrootScannedAt = now
-                viewModelScope.launch { container.systemApps.scanAsRoot(su, dsRoot, File(getApplication<Application>().cacheDir, "chroot-icons")) }
-            }
             _mode.value == BackendMode.CHROOT && su != null && status.chrootRootfs == true -> {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (!force && now - chrootScannedAt < 60_000) return
@@ -256,6 +229,28 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             list.map(::withOverrides)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, bundled.map(::withOverrides))
 
+    /** How many launcher apps can see the whole of Android's shared storage. */
+    val phoneStorageApps: StateFlow<Int> = apps
+        .map { list -> list.count { it.permissions.hasPhoneStorage() } }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            bundled.count { it.permissions.hasPhoneStorage() },
+        )
+
+    /**
+     * Gives every launcher app the whole of Android's shared storage, for apps like Hermes that
+     * open photos by path. Returns how many changed; per-app switches can still narrow it later.
+     */
+    fun sharePhoneStorageWithAll(): Int {
+        var changed = 0
+        for (app in apps.value) {
+            if (app.permissions.hasPhoneStorage()) continue
+            if (setPermissions(app, app.permissions.withPhoneStorage()).isEmpty()) changed++
+        }
+        return changed
+    }
+
     /** The permissions [appId]'s manifest asks for, before any change by the user. */
     fun defaultPermissions(appId: String): Permissions? =
         (manifests.value.firstOrNull { it.id == appId } ?: entries.value.firstOrNull { it.id == appId })?.permissions
@@ -278,28 +273,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resetExec(appId: String) = container.exec.reset(appId)
 
-    val catalog: StateFlow<CatalogState> = container.catalog.state
-    val flathubCatalog: StateFlow<CatalogState> = container.flathub.state
-
-    private val _storeSource = MutableStateFlow(
-        runCatching { StoreSource.valueOf(app.getSharedPreferences("launcher", Context.MODE_PRIVATE).getString(KEY_STORE_SOURCE, null)!!) }
-            .getOrDefault(StoreSource.DEBIAN),
-    )
-    /** Which store the Store tab shows. */
-    val storeSource: StateFlow<StoreSource> = _storeSource
-
-    private val _flathubReady = MutableStateFlow<Boolean?>(null)
-    /** Whether Flathub is set up in the active container; null until checked. */
-    val flathubReady: StateFlow<Boolean?> = _flathubReady
-
-    /**
-     * The Flathub apps installed from the store (they have launcher entries) whose files are in
-     * the active container, by Flathub id.
-     */
-    val flathubInstalled: StateFlow<Set<String>> = combine(container.registry.userApps, container.registry.flatpaks) { list, present ->
-        list.mapNotNull { it.flatpak?.app }.filter { present == null || it in present }.toSet()
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
-
     private val _flathubFsync = MutableStateFlow(
         app.getSharedPreferences("launcher", Context.MODE_PRIVATE).getBoolean(KEY_FLATHUB_FSYNC, true),
     )
@@ -317,11 +290,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean(KEY_FLATHUB_FSYNC, on).apply()
     }
 
-    fun setStoreSource(source: StoreSource) {
-        _storeSource.value = source
-        prefs.edit().putString(KEY_STORE_SOURCE, source.name).apply()
-        openStore()
-    }
     val installedPackages: StateFlow<Set<String>?> = container.registry.installed
 
     private val _status = MutableStateFlow<HostStatus?>(null)
@@ -467,15 +435,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("- Engine: ${_mode.value.label}${if (status?.su != null) " (root available)" else " (no root)"}")
             appendLine("- Privilege: su ${status?.su ?: "not found"}, Shizuku ${privilege.value?.shizuku?.name?.lowercase() ?: "not checked"}")
             appendLine("- Debian installed: PRoot ${status?.prootRootfs}, chroot ${status?.chrootRootfs}")
-            if (_mode.value == BackendMode.DROIDSPACES) {
-                val c = status?.droidspacesSelected
-                appendLine("- Droidspaces: ${status?.droidspacesBinary ?: "not found"}, container ${c?.name ?: "none picked"}" +
-                    (c?.let { " (${if (it.running) "running" else "stopped"}, Tessera's folders ${if (it.bridged) "bound" else "not bound"}, net ${it.config.netMode}, Android storage ${it.config.androidStorage})" } ?: ""))
-                if (c != null) {
-                    appendLine("- Container system: ${c.release?.label ?: "unknown"}${if (!c.supported) " (not supported: not Debian or Ubuntu)" else ""}, " +
-                        "launch tools missing: ${c.missingTools?.joinToString()?.ifEmpty { "none" } ?: "unknown"}")
-                }
-            }
             appendLine("- PRoot binary present: ${status?.prootBinary}")
             appendLine("- Background process limit on: ${status?.phantomProcessLimit} (on means Android may kill apps in the background)")
             appendLine("- GPU: ${GpuDriver.describe(getApplication())}")
@@ -557,6 +516,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
                 agentEnabled = com.daryan.tessera.agent.AgentBridge.enabled(context),
                 toolCount = container.agent.registry.size,
                 storageAccess = sharedStorageReadable(),
+                phoneStorageApps = phoneStorageApps.value,
                 network = isOnline(context),
                 snapshotError = snapshotError,
                 agents = emptyList(),
@@ -573,13 +533,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             status?.chrootRootfs == true -> "Debian at ${paths.chrootRootfs.path}"
             status?.su == null -> "Root access not found, so it couldn't be checked."
             else -> "Not installed at ${paths.chrootRootfs.path}."
-        }
-        BackendMode.DROIDSPACES -> {
-            val c = status?.droidspacesSelected
-            (c != null) to (
-                c?.let { "${it.name} (${it.release?.label ?: "unknown"}, ${if (it.running) "running" else "stopped"})" }
-                    ?: "No Droidspaces container picked."
-                )
         }
     }
 
@@ -629,32 +582,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun lastLine(text: String): String =
         text.trim().lineSequence().lastOrNull { it.isNotBlank() } ?: "no output"
-
-    init {
-        // Which of the launcher's programs the picked Droidspaces container has, for its menu
-        // ([containerMenu]): again when it, its packages or the launcher's entries change.
-        viewModelScope.launch {
-            var lastRoot: String? = null
-            // Not while a check runs (status null): the menu would blink back to dpkg's view.
-            combine(_mode, _status.filterNotNull(), entries, container.registry.installed) { mode, s, list, installed ->
-                val su = s.su
-                val root = s.droidspacesSelected?.hostRoot
-                val query = if (mode != BackendMode.DROIDSPACES || su == null || root == null) null
-                else Triple(su, root, ContainerMenu.programsOf(list))
-                // With the packages, so an install asks again: the same programs in the same
-                // container was no change, and an app just installed stayed out of the menu.
-                query?.let { it to installed }
-            }.distinctUntilChanged().collectLatest { asked ->
-                val q = asked?.first
-                // Only the programs of this container count; another's would show what isn't here.
-                if (q?.second != lastRoot) _containerPrograms.value = null
-                lastRoot = q?.second
-                if (q == null) return@collectLatest
-                val (su, root, programs) = q
-                withContext(Dispatchers.IO) { DroidspacesHost(su).existing(root, programs) }?.let { _containerPrograms.value = it }
-            }
-        }
-    }
 
     private val _reopen = Channel<PermissionManifest>(Channel.BUFFERED)
     /** Apps whose missing package was just installed, to offer opening again. */
@@ -757,7 +684,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             val installed = container.registry.installed.value ?: return@launch
             val pkg = com.daryan.tessera.container.COMPOSITOR_PACKAGE
             if (pkg in installed || container.queue.jobs.value.any { it.active && pkg in it.packages }) return@launch
-            container.queue.enqueue("Compositor ($pkg)", listOf(pkg), QueueAction.INSTALL, null, backend, fallback = debianFallback()) {
+            container.queue.enqueue("Compositor ($pkg)", listOf(pkg), QueueAction.INSTALL, null, backend) {
                 container.registry.refreshInstalled(store)
             }
             _messages.send("Installing the compositor; follow it under Installs")
@@ -862,107 +789,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             refresh()
         }
     }
-
-    private val _linuxUpdate = MutableStateFlow(LinuxUpdateState())
-    val linuxUpdate: StateFlow<LinuxUpdateState> = _linuxUpdate
-
-    /** Why Debian packages can't be checked or upgraded right now, or null when they can. */
-    private fun linuxUpdateBlocker(): String? = when {
-        _linuxUpdate.value.running || _linuxUpdate.value.checking -> "A Linux update is already going"
-        container.installer.state.value.running -> "Wait for Linux to finish installing, or cancel it"
-        container.queue.jobs.value.any { it.active } -> "Wait for the installs to finish, or cancel them"
-        sessions.sessions.value.any { it.running } -> "Close running Linux apps first, then update"
-        else -> null
-    }
-
-    /** Asks apt what it would upgrade; changes nothing but apt's own lists. */
-    fun checkLinuxUpdates() {
-        linuxUpdateBlocker()?.let { _messages.trySend(it); return }
-        val engine = filesEngine(_status.value, _mode.value)
-        val backend = engine.backend ?: run {
-            _messages.trySend(engine.blocker ?: "Linux isn't ready")
-            return
-        }
-        viewModelScope.launch {
-            _linuxUpdate.value = _linuxUpdate.value.copy(checking = true, error = null)
-            try {
-                val result = runLinuxUpdate(backend, LinuxUpdate.checkScript(), "linux-update-check")
-                _linuxUpdate.value = if (result.ok) {
-                    _linuxUpdate.value.copy(
-                        checking = false,
-                        count = LinuxUpdate.count(result.text),
-                        error = null,
-                        log = trimLog(result.text + result.err),
-                        checkedAt = System.currentTimeMillis(),
-                    )
-                } else {
-                    _linuxUpdate.value.copy(
-                        checking = false,
-                        error = lastLine(result.err.ifBlank { result.text }),
-                        log = trimLog(result.text + result.err),
-                        checkedAt = System.currentTimeMillis(),
-                    )
-                }
-            } catch (e: Exception) {
-                _linuxUpdate.value = _linuxUpdate.value.copy(
-                    checking = false,
-                    error = e.message ?: "Couldn't check for updates",
-                )
-            }
-        }
-    }
-
-    /**
-     * Upgrades every installed Debian package in place, keeping files, home folders and installed
-     * apps. `upgrade` never removes a package, so a held-back one stays installed; the count is
-     * rechecked afterwards and shown, rather than claiming more than apt did.
-     */
-    fun updateLinux() {
-        linuxUpdateBlocker()?.let { _messages.trySend(it); return }
-        val engine = filesEngine(_status.value, _mode.value)
-        val backend = engine.backend ?: run {
-            _messages.trySend(engine.blocker ?: "Linux isn't ready")
-            return
-        }
-        viewModelScope.launch {
-            _linuxUpdate.value = _linuxUpdate.value.copy(running = true, checking = false, error = null, log = "")
-            try {
-                val result = runLinuxUpdate(backend, LinuxUpdate.updateScript(), "linux-update")
-                val log = result.text + result.err
-                if (!result.ok) {
-                    _linuxUpdate.value = _linuxUpdate.value.copy(
-                        running = false,
-                        error = lastLine(result.err.ifBlank { result.text }),
-                        log = trimLog(log),
-                        checkedAt = System.currentTimeMillis(),
-                    )
-                    return@launch
-                }
-                val after = runCatching { runLinuxUpdate(backend, LinuxUpdate.checkScript(), "linux-update-check") }.getOrNull()
-                val left = if (after?.ok == true) LinuxUpdate.count(after.text) else 0
-                _linuxUpdate.value = _linuxUpdate.value.copy(
-                    running = false,
-                    count = left,
-                    error = null,
-                    log = trimLog(log),
-                    checkedAt = System.currentTimeMillis(),
-                )
-                _messages.send(
-                    if (left > 0) "Linux updated; $left package(s) are held back because apt would have to remove something"
-                    else "Linux packages are up to date",
-                )
-                refreshDiagnostics()
-            } catch (e: Exception) {
-                _linuxUpdate.value = _linuxUpdate.value.copy(
-                    running = false,
-                    error = e.message ?: "Couldn't update Linux",
-                )
-            }
-        }
-    }
-
-    private suspend fun runLinuxUpdate(backend: ContainerBackend, script: String, sessionId: String) =
-        runInLinux(backend, script, sessionId)
 
     /** Runs one script in the container without opening a session, as root where the engine has it. */
     private suspend fun runInLinux(backend: ContainerBackend, script: String, sessionId: String) =
@@ -1107,7 +933,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     /** Why the Linux system can't be backed up or restored right now, or null when it can. */
     private fun backupBlocker(): String? = when {
         _backup.value != null -> "A backup or restore is already going"
-        _mode.value == BackendMode.DROIDSPACES -> "Droidspaces keeps its own backups of its containers"
         container.installer.state.value.running || container.queue.jobs.value.any { it.active } -> "Wait for what's installing to finish first"
         sessions.sessions.value.any { it.running } -> "Close the Linux apps that are open first: their files change while they run"
         _mode.value == BackendMode.CHROOT && _status.value?.su == null -> "Root access not found"
@@ -1144,13 +969,29 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Puts the backup at [uri] back as the active engine's Linux system, replacing PRoot mode's. */
-    fun restoreLinux(uri: android.net.Uri) {
+    /**
+     * Puts the backup at [uri] back as Linux, whichever engine made it: the file says, so a chroot
+     * backup restores on a fresh start without the user having to pick the right mode first.
+     */
+    fun restoreLinux(uri: android.net.Uri, after: (() -> Unit)? = null) {
         val backups = com.daryan.tessera.container.LinuxBackup
         viewModelScope.launch {
             backupBlocker()?.let { return@launch failed(it) }
-            val chroot = _mode.value == BackendMode.CHROOT
-            val su = _status.value?.su
+            val app = getApplication<Application>()
+            val engine = withContext(Dispatchers.IO) {
+                runCatching { app.contentResolver.openInputStream(uri)?.use { backups.engineOf(it) } }.getOrNull()
+            } ?: return@launch failed(
+                "That file isn't a gzipped Tessera backup of a Linux system. Pick a .tar.gz made by Back up.",
+            )
+            val chroot = engine == "chroot"
+            // A chroot backup needs root to unpack and to own the files afterwards.
+            val su = if (chroot) _status.value?.su else null
+            if (chroot && su == null) {
+                return@launch failed("That's a chroot backup, which needs root access (su or Shizuku) to restore.")
+            }
+            // Follow the backup, not the mode picked before it: the engine is the file's, not a choice.
+            val wanted = if (chroot) BackendMode.CHROOT else BackendMode.PROOT
+            if (_mode.value != wanted) adoptMode(wanted)
             _backup.value = BackupProgress(restoring = true, bytes = 0)
             val problem = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1184,11 +1025,20 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
                 }.exceptionOrNull()
             }
             _backup.value = null
-            if (problem != null) failed(problem.message ?: "The restore failed") else _messages.send("Linux is restored")
-            // Whatever happened, the system isn't what it was: look again.
-            container.baseLibrariesChecked.clear()
-            container.guiHelpersChecked.clear()
-            refresh()
+            if (problem != null) {
+                failed(problem.message ?: "The restore failed")
+            } else {
+                _messages.send("Linux is restored. Checking for updates…")
+                container.baseLibrariesChecked.clear()
+                container.guiHelpersChecked.clear()
+                refresh()
+                // The restored system is from whenever the backup was made: bring it up to date
+                // through the one updater, once probing has seen it.
+                if (after != null) {
+                    delay(2_500)
+                    after()
+                }
+            }
         }
     }
 
@@ -1208,14 +1058,8 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         fun tab(title: String, list: List<PermissionManifest>, custom: Boolean = false) =
             LauncherTab(title, arrange(list, title, layout, pinned), custom)
         return buildList {
-            add(tab("All", apps))
-            val favs = favorites.mapNotNull { byId[it] }
-            if (favs.isNotEmpty()) add(tab(FAVORITES_TAB, favs))
-            // Always there, even empty: it's where new shortcuts are made.
-            add(tab(SHORTCUTS_TAB, apps.filter { it.category == SHORTCUTS_TAB }))
-            apps.map { it.category }.filter { it != SHORTCUTS_TAB }.distinct().sorted().forEach { cat ->
-                add(tab(cat, apps.filter { it.category == cat }))
-            }
+            // One home grid, plus only the groups the user made: no category chips by default.
+            add(tab("Home", apps))
             custom.forEach { t ->
                 add(tab(t.name, apps.filter { it.id in t.appIds }, custom = true))
             }
@@ -1256,23 +1100,19 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
                         // Only when it may matter: it takes su, which settled PRoot users shouldn't be asked for.
                         chrootRootfs = if (chrootWorthAsking) su?.let(probe::chrootInstalled) else null,
                     )
-                    when {
+                    // Follow the engine that's really installed, unless the user picked one in Setup.
+                    if (!modeChosen) when {
                         _mode.value == BackendMode.PROOT && !checked.prootRootfs && checked.chrootRootfs == true -> adoptMode(BackendMode.CHROOT)
                         _mode.value == BackendMode.CHROOT && checked.chrootRootfs == false && checked.prootRootfs -> adoptMode(BackendMode.PROOT)
                     }
-                    // Likewise Droidspaces: its containers are found through su.
-                    if (_mode.value == BackendMode.DROIDSPACES && su != null) discoverDroidspaces(checked, su) else checked
+                    checked
                 }
             }
             _status.value = s
             refreshPrivilege()
-            // If Droidspaces is the persisted mode, bring its selected, already-prepared container
-            // up automatically. Do this once per selected name per ViewModel lifetime: refresh()
-            // runs for many reasons, and a failed start must not create a retry loop.
-            maybeAutoStartDroidspaces(s)
             // su answered (chroot mode found or didn't find its system): root was granted, so
             // the task manager may use it in PRoot mode too, without a prompt nobody asked for.
-            if ((s.chrootRootfs != null || s.droidspacesContainers != null) && !rootGranted) {
+            if (s.chrootRootfs != null && !rootGranted) {
                 rootGranted = true
                 prefs.edit().putBoolean(KEY_ROOT_GRANTED, true).apply()
             }
@@ -1299,14 +1139,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             if (_mode.value == BackendMode.CHROOT && s.su != null && s.chrootRootfs == true && ThemePack.bundle.available(getApplication())) {
                 withContext(Dispatchers.IO) { ThemePack.bundle.installAsRoot(getApplication(), paths.chrootRootfs, s.su) }
             }
-            // A Droidspaces container Tessera was set up in: the same driver and theme files.
-            val dsRoot = droidspacesRoot(s)
-            if (dsRoot != null && s.su != null && GpuDriver.available(getApplication())) {
-                withContext(Dispatchers.IO) { GpuDriver.installAsRoot(getApplication(), File(dsRoot), s.su) }
-            }
-            if (dsRoot != null && s.su != null && ThemePack.bundle.available(getApplication())) {
-                withContext(Dispatchers.IO) { ThemePack.bundle.installAsRoot(getApplication(), File(dsRoot), s.su) }
-            }
             addBaseLibraries()
             addMissingGuiHelpers()
             configStore(_status.value, _mode.value)?.let { container.registry.refreshInstalled(it) }
@@ -1329,7 +1161,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         val missing = missingPackages(BASE_LIBRARIES, installed)
         if (missing.isEmpty()) return
         // Names are Debian 13's; what another release or a derivative lacks is skipped.
-        container.queue.enqueue("Graphics and app libraries", missing, QueueAction.INSTALL, null, backend, optional = missing.toSet(), fallback = debianFallback()) {
+        container.queue.enqueue("Graphics and app libraries", missing, QueueAction.INSTALL, null, backend, optional = missing.toSet()) {
             container.registry.refreshInstalled(store)
         }
     }
@@ -1352,100 +1184,15 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         val companions = (THEME_COMPANIONS + DESKTOP_COMPANIONS).filterKeys { it in installed }.values.filterNot { it in installed }
         val missing = GUI_HELPER_PACKAGES.filterNot { it in installed } + companions
         if (missing.isEmpty()) return
-        container.queue.enqueue("Sound, keyboard and theme helpers", missing, QueueAction.INSTALL, null, backend, optional = missing.toSet(), fallback = debianFallback()) {
+        container.queue.enqueue("Sound, keyboard and theme helpers", missing, QueueAction.INSTALL, null, backend, optional = missing.toSet()) {
             container.registry.refreshInstalled(store)
         }
     }
 
-    // ---------------------------------------------------------------- Droidspaces
-
-    private val _containerBusy = MutableStateFlow<String?>(null)
-
-    // Prevent repeated refreshes from repeatedly trying to start a container that failed to start.
-    // This resets with the ViewModel, so the persisted selection is auto-started on the next app launch.
-    private val autoStartAttempted = mutableSetOf<String>()
-
-    /** What the Droidspaces container is doing now ("Starting web"), while it does it. */
-    val containerBusy: StateFlow<String?> = _containerBusy
-
-    /** Where the running, set-up Droidspaces container's files are, as root sees them; null when there's no such. */
-    private fun droidspacesRoot(status: HostStatus): String? =
-        if (_mode.value == BackendMode.DROIDSPACES) status.droidspacesSelected?.takeIf { it.running && it.bridged }?.hostRoot else null
-
-    /**
-     * Whether installs may take what the system lacks from Debian 13 ([QueueJob.fallback]): a
-     * Droidspaces container whose system Debian 13's packages fit ([GuestRelease.takesDebianFallback]).
-     */
-    private fun debianFallback(): Boolean =
-        _mode.value == BackendMode.DROIDSPACES && _status.value?.droidspacesSelected?.release?.takesDebianFallback == true
-
-    /** What the first-run checks of libraries and helpers are remembered under: per container in Droidspaces mode. */
-    private fun checkKey(): String =
-        if (_mode.value == BackendMode.DROIDSPACES) "DROIDSPACES:${_status.value?.droidspacesName}" else _mode.value.name
-
-    /**
-     * [status] with Droidspaces' containers found through [su]. The one the user picked stays
-     * picked while it exists; with none picked, a single container is picked for them. Blocks.
-     */
-    private fun discoverDroidspaces(status: HostStatus, su: String): HostStatus {
-        val host = DroidspacesHost(su)
-        val binary = host.binary() ?: return status.copy(droidspacesContainers = emptyList(), droidspacesName = null)
-        val found = host.containers(binary, Droidspaces.bridgeBinds(paths)) ?: return status.copy(droidspacesBinary = binary, droidspacesContainers = emptyList())
-        val chosen = prefs.getString(KEY_DS_CONTAINER, null)
-        val name = chosen?.takeIf { c -> found.any { it.name == c } } ?: found.singleOrNull()?.name
-        if (name != null && name != chosen) prefs.edit().putString(KEY_DS_CONTAINER, name).apply()
-        return status.copy(droidspacesBinary = binary, droidspacesContainers = found, droidspacesName = name)
-    }
-
-    private fun maybeAutoStartDroidspaces(status: HostStatus) {
-        if (_mode.value != BackendMode.DROIDSPACES || status.su == null || status.droidspacesBinary == null) return
-        val target = status.droidspacesSelected ?: return
-        // Don't start an unprepared container: without Tessera's bridge binds it cannot launch apps.
-        if (target.running || !target.bridged || !target.supported || _containerBusy.value != null) return
-        if (!autoStartAttempted.add(target.name)) return
-        startContainer()
-    }
-
-    /** Uses [name] for Linux apps in Droidspaces mode. Each container is its own system: it's checked, and what's installed in it. */
-    fun selectContainer(name: String) {
-        prefs.edit().putString(KEY_DS_CONTAINER, name).apply()
-        _flathubReady.value = null
-        refresh()
-    }
-
-    fun startContainer() = controlContainer("Starting") { host, binary, c -> host.start(binary, c.name) }
-
-    /** Installs what Tessera's launch script needs in the picked, running container ([Droidspaces.LAUNCH_TOOLS]). */
-    fun installContainerTools() = controlContainer("Installing util-linux in") { host, binary, c -> host.installLaunchTools(binary, c.name) }
-
-    fun stopContainer() = controlContainer("Stopping") { host, binary, c -> host.stop(binary, c.name) }
-
-    /**
-     * Shares Tessera's folders into the picked container (its saved config) and restarts it if it
-     * runs: Droidspaces binds folders when a container boots, not into a running one.
-     */
-    fun prepareContainer() = controlContainer("Setting up") { host, binary, c ->
-        host.prepare(binary, c.name, Droidspaces.bridgeBinds(paths), restart = c.running)
-    }
-
-    private fun controlContainer(verb: String, action: (DroidspacesHost, String, DroidspacesContainer) -> DroidspacesHost.Result) {
-        val s = _status.value ?: return
-        val su = s.su
-        val binary = s.droidspacesBinary
-        val target = s.droidspacesSelected
-        if (su == null || binary == null || target == null || _containerBusy.value != null) return
-        viewModelScope.launch {
-            _containerBusy.value = "$verb ${target.name}"
-            val result = withContext(Dispatchers.IO) { action(DroidspacesHost(su), binary, target) }
-            if (!result.ok) {
-                failed("$verb ${target.name} failed: ${result.output.lineSequence().lastOrNull { it.isNotBlank() }?.trim() ?: "Droidspaces gave no reason"}")
-            }
-            _containerBusy.value = null
-            refresh()
-        }
-    }
-
     fun setMode(mode: BackendMode) {
+        // A pick here is the user's: keep it across refreshes and restarts.
+        modeChosen = true
+        prefs.edit().putBoolean(KEY_MODE_CHOSEN, true).apply()
         adoptMode(mode)
         // Each mode has its own system: check it, and what's installed in it.
         refresh()
@@ -1455,21 +1202,12 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     private fun adoptMode(mode: BackendMode) {
         _mode.value = mode
         // Each mode's system has its own Flathub setup.
-        _flathubReady.value = null
         prefs.edit().putString(KEY_MODE, mode.name).apply()
     }
 
     fun backend(mode: BackendMode = _mode.value): ContainerBackend? = when (mode) {
         BackendMode.PROOT -> container.proot()
         BackendMode.CHROOT -> _status.value?.su?.let { container.chroot(it) }
-        BackendMode.DROIDSPACES -> _status.value?.let { s ->
-            val target = s.droidspacesSelected
-            val binary = s.droidspacesBinary
-            // Only a running container that has Tessera's folders: apps start inside it.
-            if (s.su != null && binary != null && target != null && target.running && target.bridged) {
-                container.droidspaces(s.su, binary, target)
-            } else null
-        }
     }
 
     /** Why [mode] cannot launch apps yet, or null when it can. */
@@ -1479,17 +1217,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         mode == BackendMode.PROOT && !status.prootRootfs -> "No Linux system installed yet"
         mode == BackendMode.CHROOT && status.su == null -> "Root access not found"
         mode == BackendMode.CHROOT && status.chrootRootfs == false -> "No Linux system for chroot mode yet"
-        mode == BackendMode.DROIDSPACES && status.su == null -> "Root access not found"
-        mode == BackendMode.DROIDSPACES && status.droidspacesContainers == null -> "Checking Droidspaces"
-        mode == BackendMode.DROIDSPACES && status.droidspacesBinary == null -> "Droidspaces isn't installed"
-        mode == BackendMode.DROIDSPACES && status.droidspacesContainers?.isEmpty() == true -> "No Droidspaces containers found"
-        mode == BackendMode.DROIDSPACES && status.droidspacesSelected == null -> "Pick a Droidspaces container in Setup"
-        mode == BackendMode.DROIDSPACES && status.droidspacesSelected?.supported == false ->
-            "Tessera can't use ${status.droidspacesSelected?.release?.label} containers yet; pick a Debian or Ubuntu one in Setup"
-        mode == BackendMode.DROIDSPACES && status.droidspacesSelected?.bridged != true -> "Set the container up for Tessera in Setup"
-        mode == BackendMode.DROIDSPACES && status.droidspacesSelected?.running != true -> "${status.droidspacesName} is stopped; start it in Setup"
-        mode == BackendMode.DROIDSPACES && !status.droidspacesSelected?.missingTools.isNullOrEmpty() ->
-            "${status.droidspacesName} lacks ${status.droidspacesSelected?.missingTools?.joinToString()}; install them in Setup"
         else -> null
     }
 
@@ -1511,6 +1238,9 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         else -> null
     }
 
+    /** What the first-run checks of libraries and helpers are remembered under. */
+    private fun checkKey(): String = _mode.value.name
+
     /**
      * Where the side menu's config files are read and written for [mode], or null when that
      * container isn't available (PRoot rootfs not installed, or no root for chroot).
@@ -1519,118 +1249,31 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         status == null -> null
         mode == BackendMode.PROOT && status.prootRootfs -> DirectConfigStore(paths.prootRootfs)
         mode == BackendMode.CHROOT && status.su != null -> SuConfigStore(status.su, paths.chrootRootfs.path)
-        // The container's files as root sees them; its normal user is the app's own uid.
-        mode == BackendMode.DROIDSPACES && status.su != null ->
-            status.droidspacesSelected?.hostRoot?.let { SuConfigStore(status.su, it, android.os.Process.myUid()) }
         else -> null
     }
 
-    /** Loads the store catalog for the active container's release, and what it has installed. */
-    fun openStore(refresh: Boolean = false) {
-        val store = configStore(_status.value, _mode.value)
-        if (_storeSource.value == StoreSource.FLATHUB) {
-            viewModelScope.launch {
-                val ready = checkFlathub(store)
-                if (ready) container.flathub.load(refresh)
-            }
-            return
-        }
-        viewModelScope.launch {
-            // The catalog of the system apps install into: Debian's, or Ubuntu's for Ubuntu.
-            val release = GuestRelease.parse(
-                runCatching { store?.read("/etc/os-release") ?: store?.read("/usr/lib/os-release") }.getOrNull(),
-            )
-            val arch = StoreCatalog.debianArch(Build.SUPPORTED_ABIS.first())
-            container.catalog.load(CatalogSource.forRelease(release, arch), arch, refresh)
-            container.registry.refreshInstalled(store)
-        }
-    }
-
-    fun storeIcon(app: StoreApp) =
-        if (app.source == StoreSource.FLATHUB) container.flathub.iconFile(app) else container.catalog.iconFile(app)
-
-    /** [app]'s icon, downloading it first for catalogs that don't pack them (Flathub's). */
-    suspend fun loadStoreIcon(app: StoreApp): File? =
-        if (app.source == StoreSource.FLATHUB) container.flathub.icon(app) else container.catalog.iconFile(app)
-
-    /** What [app]'s jobs are called in the install queue's package lists. */
-    fun storeJobKey(app: StoreApp) = if (app.source == StoreSource.FLATHUB) flatpakJob(app.id) else app.pkg
-
-    /** Flathub's setup job, while it's waiting or running. */
-    fun flathubSetupJob(jobs: List<QueueJob>) = jobs.lastOrNull { FLATHUB_SETUP in it.packages }
-
-    /** Whether Flathub is set up in the active container (flatpak and its remote); also updates [flathubReady]. */
-    private suspend fun checkFlathub(store: ConfigStore?): Boolean {
-        val ready = store != null && Flatpak.isSetUp(runCatching { store.read(Flatpak.REPO_CONFIG) }.getOrNull())
-        _flathubReady.value = ready
-        return ready
-    }
+    /** Whether Flathub is set up in the active container (flatpak and its remote). */
+    private suspend fun checkFlathub(store: ConfigStore?): Boolean =
+        store != null && Flatpak.isSetUp(runCatching { store.read(Flatpak.REPO_CONFIG) }.getOrNull())
 
     /**
      * Sets Flathub up in the active container, once: flatpak, the Flathub remote and the GUI
-     * helpers, in the install queue. Then its catalog loads. False when no container is ready.
+     * helpers, in the install queue. False when no container is ready.
      */
-    fun setupFlathub(): Boolean {
-        val backend = backend() ?: return false
-        if (blocker(_status.value, _mode.value) != null) return false
-        val store = configStore(_status.value, _mode.value)
+    private fun setupFlathub(backend: ContainerBackend, store: ConfigStore?): Boolean {
         container.queue.enqueue(
             "Flathub", listOf(FLATHUB_SETUP), QueueAction.INSTALL, null, backend,
             script = Flatpak.setupScript(GUI_HELPER_PACKAGES),
         ) {
-            if (checkFlathub(store)) container.flathub.load()
+            checkFlathub(store)
             container.registry.refreshInstalled(store)
         }
         return true
     }
 
-    /** [app]'s screenshots, downloaded; empty when there are none. */
-    suspend fun storeScreenshots(app: StoreApp): List<File> = container.screenshots.forApp(app)
-
     val queue: StateFlow<List<QueueJob>> = container.queue.jobs
     val showAppRequests = container.showAppRequests
     val launchRequests = container.launchRequests
-
-    /**
-     * Queues a store app's install; it runs in the background after any before it, and its
-     * launcher entry is added when apt succeeds. False when no container is ready.
-     */
-    fun storeInstall(app: StoreApp): Boolean {
-        val backend = backend() ?: return false
-        if (blocker(_status.value, _mode.value) != null) return false
-        val store = configStore(_status.value, _mode.value)
-        if (app.source == StoreSource.FLATHUB) {
-            if (!Flatpak.validId(app.id) || store == null) return false
-            container.queue.enqueue(
-                app.name, listOf(flatpakJob(app.id)), QueueAction.INSTALL, container.flathub.iconFile(app)?.path, backend,
-                script = flathubInstallScript(app.id), flatpakApp = app.id,
-            ) { container.registry.registerFlatpak(app, store, container.flathub.icon(app)) }
-            return true
-        }
-        // The helpers are a nicety: one the system lacks mustn't stop the app's own install.
-        container.queue.enqueue(
-            app.name, listOf(app.pkg) + GUI_HELPER_PACKAGES, QueueAction.INSTALL,
-            container.catalog.iconFile(app)?.path, backend, optional = GUI_HELPER_PACKAGES.toSet(), fallback = debianFallback(),
-        ) { store?.let { container.registry.register(app, it) } }
-        return true
-    }
-
-    fun storeUninstall(app: StoreApp): Boolean {
-        val backend = backend() ?: return false
-        val store = configStore(_status.value, _mode.value)
-        if (app.source == StoreSource.FLATHUB) {
-            if (!Flatpak.validId(app.id)) return false
-            container.queue.enqueue(
-                app.name, listOf(flatpakJob(app.id)), QueueAction.REMOVE, container.flathub.iconFile(app)?.path, backend,
-                script = Flatpak.uninstallScript(app.id, _flathubFsync.value),
-            ) { container.registry.unregister(StoreRegistry.idFor(app), store) }
-            return true
-        }
-        container.queue.enqueue(app.name, listOf(app.pkg), QueueAction.REMOVE, container.catalog.iconFile(app)?.path, backend) {
-            container.registry.unregister(app, store)
-        }
-        return true
-    }
 
     /**
      * Queues removing a launcher app's packages. Store apps also leave the launcher; bundled
@@ -1674,11 +1317,9 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
      */
     suspend fun uninstallSystemApp(app: PermissionManifest): Boolean {
         val su = _status.value?.su
-        val dsRoot = _status.value?.let(::droidspacesRoot)
         val pkg = (
             when {
                 _mode.value == BackendMode.CHROOT && su != null -> container.systemApps.packageOfAsRoot(app, su, paths.chrootRootfs.path)
-                _mode.value == BackendMode.DROIDSPACES -> if (su != null && dsRoot != null) container.systemApps.packageOfAsRoot(app, su, dsRoot) else null
                 else -> container.systemApps.packageOf(app, paths.prootRootfs)
             }
         ) ?: return false
@@ -1704,7 +1345,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             return true
         }
         val helpers = if (app.gui) GUI_HELPER_PACKAGES.filterNot { it in app.packages } else emptyList()
-        container.queue.enqueue(app.name, app.packages + helpers, QueueAction.INSTALL, app.iconFile, backend, optional = helpers.toSet(), fallback = debianFallback()) {
+        container.queue.enqueue(app.name, app.packages + helpers, QueueAction.INSTALL, app.iconFile, backend, optional = helpers.toSet()) {
             container.registry.refreshInstalled(store)
         }
         return true
@@ -1735,7 +1376,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             exec = listOf("/bin/bash", "-c", "cd \"\$1\" && exec /bin/bash -l", "bash", dir),
             permissions = base.permissions.copy(filesystem = grants),
         )
-        launch(app, onLaunched)
+        launch(app, onLaunched = onLaunched)
     }
 
     /** The launcher's entry for a Linux app that opens files, so it runs with its own permissions. */
@@ -1769,7 +1410,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         val grants = base.permissions.filesystem + dirs.filter { dir ->
             GuestFiles.onAndroid(dir) && base.permissions.filesystem.none { it.mountAt == dir }
         }.map { FsGrant(it) }
-        launch(base.copy(exec = base.exec + args, permissions = base.permissions.copy(filesystem = grants)), onLaunched)
+        launch(base.copy(exec = base.exec + args, permissions = base.permissions.copy(filesystem = grants)), onLaunched = onLaunched)
     }
 
     val sharedRequests = container.sharedRequests
@@ -1838,10 +1479,8 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
                 failed(problem ?: "Linux isn't ready")
                 return@launch
             }
-            if (!checkFlathub(store)) {
-                failed("Set up Flathub first, in the Store: it brings flatpak, and the runtime this app needs comes from it")
-                return@launch
-            }
+            // Flatpak and its remote come first; the queue runs them before the bundle.
+            if (!checkFlathub(store)) setupFlathub(backend, store)
             val staged = runCatching { files.stage(entry, "${info.id}.flatpak") }.getOrElse {
                 failed(it.message ?: "Couldn't get ${entry.name} ready")
                 return@launch
@@ -1929,7 +1568,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         val root = su != null || Privilege.status(getApplication(), su).shizuku == Privilege.ShizukuState.Root
         val problem = when {
             !root -> "needs root, or Shizuku running as root"
-            backend is DroidspacesBackend -> "not available in Droidspaces containers yet"
             // A chroot app without network has a network of its own, and the phone isn't in it.
             backend is ChrootBackend && !app.permissions.network -> "needs the Network permission too"
             else -> null
@@ -1956,15 +1594,27 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         val installed = container.registry.installed.value ?: return
         val missing = PhoneAdb.PACKAGES.filterNot { it in installed }
         if (missing.isEmpty() || container.queue.jobs.value.any { it.active && it.packages == missing }) return
-        container.queue.enqueue("adb and fastboot", missing, QueueAction.INSTALL, null, backend, fallback = debianFallback()) {
+        container.queue.enqueue("adb and fastboot", missing, QueueAction.INSTALL, null, backend) {
             container.registry.refreshInstalled(store)
         }
         _messages.send("Installing adb and fastboot; follow it under Installs")
     }
 
-    fun launch(app: PermissionManifest, onLaunched: (RunningSession) -> Unit) {
+    fun launch(app: PermissionManifest, reuse: Boolean = true, onLaunched: (RunningSession) -> Unit) {
         val requested = app
         viewModelScope.launch {
+            // One live session per app: tapping its tile again switches to what's running,
+            // instead of adding another terminal to Recents. "New session" passes reuse = false.
+            if (reuse) {
+                val existing = sessions.sessions.value.firstOrNull {
+                    it.app.id == requested.id && it.running
+                }
+                if (existing != null) {
+                    if (existing.terminal == null) sessions.showWindow(existing.session.id)
+                    onLaunched(existing)
+                    return@launch
+                }
+            }
             val backend = backend()
             val problem = blocker(_status.value, _mode.value)
             if (backend == null || problem != null) {
@@ -1981,12 +1631,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             } else null
-            if (backend is DroidspacesBackend) {
-                val missing = backend.unreachableGrants(app)
-                if (missing.isNotEmpty()) {
-                    failed("${app.name} won't see ${missing.joinToString { it.mountAt }}: that isn't in the Droidspaces container (its Android storage option shares /storage/emulated/0)")
-                }
-            }
             if (app.permissions.adb || app.permissions.usb) addAdbPackages()
             val adb = if (app.permissions.adb) phoneAdb(app, backend) else null
             // Main thread: TerminalSession binds to the caller's Looper. Spawning is a quick fork.
@@ -2002,6 +1646,71 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Runs a command whose work is a local web UI: the session starts in the background like any
+     * terminal, and [onReady] gets the loopback URL once the server answers. Tapping the tile then
+     * lands in a browser tab instead of a terminal, the same as running it on a PC.
+     */
+    fun launchWeb(app: PermissionManifest, onReady: (String) -> Unit) {
+        // A shortcut's own command is the server; a separate start command wins when it has one.
+        val server = app.web?.startCommand?.takeIf { it.isNotBlank() }
+            ?.let { app.copy(exec = listOf("/bin/bash", "-lc", it)) } ?: app
+        launch(server) { started ->
+            viewModelScope.launch {
+                val url = awaitWebUrl(app, started)
+                if (url != null) onReady(url) else failed("${app.name} didn't answer on its web port; see Sessions for its output")
+            }
+        }
+    }
+
+    /** Polls the shortcut's own listeners (or its fixed port) until one accepts a connection. */
+    private suspend fun awaitWebUrl(app: PermissionManifest, started: RunningSession): String? {
+        val web = app.web ?: return null
+        val suffix = web.path.takeIf { it.isNotBlank() }?.let { if (it.startsWith("/")) it else "/$it" } ?: "/"
+        val deadline = System.currentTimeMillis() + 30_000
+        while (System.currentTimeMillis() < deadline) {
+            val discovered = runCatching {
+                WebPorts.forSession(started.session.id, started.pid, WebPorts.suFor(started.backend))
+            }.getOrDefault(emptyList())
+            val candidates = when {
+                web.port <= 0 -> discovered
+                discovered.isEmpty() -> listOf(web.port)
+                else -> listOf(web.port).filter { it in discovered }
+            }
+            val port = candidates.firstOrNull { answers(it) }
+            if (port != null) return "http://127.0.0.1:$port$suffix"
+            kotlinx.coroutines.delay(400)
+        }
+        return null
+    }
+
+    private suspend fun answers(port: Int): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            java.net.Socket().use {
+                it.connect(java.net.InetSocketAddress("127.0.0.1", port), 250)
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Opens the numeric updater menu in a real terminal, as root inside the container. It can
+     * check, update, repair and clean without the user remembering apt's flags.
+     */
+    fun openLinuxUpdater(onLaunched: (RunningSession) -> Unit) {
+        val base = apps.value.firstOrNull { it.id == "root-shell" } ?: run {
+            _messages.trySend("The root shell isn't available")
+            return
+        }
+        val app = base.copy(
+            id = "linux-updater",
+            name = "Linux updater",
+            description = "Update, repair and clean Debian packages",
+            exec = listOf("/bin/bash", "-lc", LinuxUpdate.menuScript()),
+        )
+        launch(app, reuse = false, onLaunched = onLaunched)
+    }
+
     /** Tells the user [message] and records it for diagnostics, so no failure shown is missing from a report. */
     private suspend fun failed(message: String) {
         withContext(Dispatchers.IO) { container.diagnostics.recordFailure("Shown to the user", message) }
@@ -2011,7 +1720,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val TAG = "Launcher"
         const val KEY_MODE = "backend_mode"
-        const val KEY_DS_CONTAINER = "droidspaces_container"
+        const val KEY_MODE_CHOSEN = "backend_mode_chosen"
         const val KEY_ROOT_GRANTED = "root_granted"
         const val KEY_STORE_SOURCE = "store_source"
         const val KEY_FLATHUB_FSYNC = "flathub_fsync"

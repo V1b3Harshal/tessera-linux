@@ -1,0 +1,1 @@
+Phone storage at first run, one Tessera card in Recents, web UIs in the app, and Labs › Devices for adb over wireless or USB.

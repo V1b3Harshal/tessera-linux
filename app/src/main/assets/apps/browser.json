@@ -1,0 +1,11 @@
+{
+  "id": "browser",
+  "name": "Browser",
+  "description": "Web pages, local UIs and Linux screens in tabs.",
+  "category": "System",
+  "icon": "globe",
+  "exec": ["/bin/true"],
+  "permissions": {
+    "network": true
+  }
+}

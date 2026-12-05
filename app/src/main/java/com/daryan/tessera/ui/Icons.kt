@@ -60,6 +60,10 @@ object LauncherIcons {
         moveTo(10f, 4f); lineTo(10f, 10f); lineTo(7f, 14f); lineTo(17f, 14f); lineTo(14f, 10f); lineTo(14f, 4f)
         moveTo(12f, 14f); lineTo(12f, 20.5f)
     }
+    /** A bar at the bottom of the frame: put the window away without ending it. */
+    val Minimize = outline("Minimize") {
+        moveTo(5f, 18f); lineTo(19f, 18f)
+    }
     val Monitor = outline("Monitor") {
         moveTo(4f, 20f); lineTo(20f, 20f)
         moveTo(7f, 16f); lineTo(7f, 11f)
@@ -472,6 +476,7 @@ fun appIcon(key: String): ImageVector = when (key) {
     "globe" -> LauncherIcons.Globe
     "palette" -> Icons.Rounded.Create
     "folder" -> LauncherIcons.Folder
+    "file" -> LauncherIcons.File
     "spark" -> LauncherIcons.Spark
     "desktop" -> LauncherIcons.Desktop
     else -> LauncherIcons.Terminal

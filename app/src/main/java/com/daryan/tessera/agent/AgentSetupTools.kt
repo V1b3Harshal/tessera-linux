@@ -54,7 +54,6 @@ internal fun registerAgentSetupTools(bridge: AgentBridge) {
         val backend = when (mode()) {
             BackendMode.PROOT -> container.proot()
             BackendMode.CHROOT -> probe.su?.let { container.chroot(it) }
-            BackendMode.DROIDSPACES -> null
         } ?: throw IllegalStateException("The ${mode().label} backend is not ready; start a Linux app once")
         return backend to (mode() != BackendMode.PROOT)
     }
@@ -92,6 +91,21 @@ internal fun registerAgentSetupTools(bridge: AgentBridge) {
             packages = args.optBoolean("packages", false),
             system = args.optBoolean("system", false),
         )
+    }
+
+    add(
+        "tessera.update_mcp",
+        "Refresh the MCP wiring",
+        "Updates the harness side of the bridge from this build, offline: rewrites the shim, token and revision, runs `tessera-mcp install --force` inside Linux to regenerate the skill and AGENTS.md note, and reconciles the opencode and hermes entries. Nothing is downloaded. Reconnect the harness afterwards to pick up the new tool list.",
+        objectSchema(JSONObject()),
+    ) { _, _ ->
+        val report = repair(bridge = bridge, guest = ::guest, packages = false, system = false)
+        // Connected clients reload their tool list; the skill text is already on disk.
+        bridge.toolsChanged()
+        report
+            .put("revision", registry.revision())
+            .put("tools", registry.size)
+            .put("reload", "Reconnect or restart the harness's tessera MCP server. Its tools and skill are now this build's; no internet was used.")
     }
 
     add(
@@ -418,6 +432,20 @@ private val GUEST_REPAIR = """
         with open(tmp, "w", encoding="utf-8") as handle:
             handle.write(text)
         os.replace(tmp, path)
+
+    # The skill and AGENTS note travel with the shim; --force rewrites stale copies.
+    try:
+        proc = subprocess.run(
+            ["python3", "/run/tessera/tessera-mcp", "install", "--force", "--quiet"],
+            env=dict(os.environ, HOME=HOME), timeout=120,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        if proc.returncode == 0:
+            done.append("MCP skill and AGENTS note")
+        else:
+            errors.append("MCP skill: %s" % proc.stderr.decode("utf-8", "replace").strip())
+    except Exception as error:
+        errors.append("MCP skill: %s" % error)
 
     # opencode: one tessera entry in the global config, none in the project file.
     global_path = HOME + "/.config/opencode/opencode.json"

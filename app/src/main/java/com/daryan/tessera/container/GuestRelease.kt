@@ -5,7 +5,7 @@ package com.daryan.tessera.container
 
 /**
  * What a Linux system says it is, from its /etc/os-release. Tessera's own systems are Debian; a
- * Droidspaces container can be anything, and only the Debian family (apt, dpkg, Debian's package
+ * container can be anything, and only the Debian family (apt, dpkg, Debian's package
  * names) works with the Store, the install queue and the app manifests.
  */
 data class GuestRelease(

@@ -38,6 +38,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // A terminal used to rename the task for Recents; the launcher is Tessera's card now.
+        @Suppress("DEPRECATION")
+        setTaskDescription(android.app.ActivityManager.TaskDescription(getString(R.string.app_name)))
         resumed = true
     }
 

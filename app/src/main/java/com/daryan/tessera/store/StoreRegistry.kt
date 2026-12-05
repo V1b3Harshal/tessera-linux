@@ -16,10 +16,10 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 /**
- * Apps installed from the store: their launcher entries (manifests saved under [appsDir]),
- * and which packages the container has. Installs themselves run in [InstallQueue].
+ * Launcher entries added after install (manifests saved under [appsDir]): AppImages, .deb and
+ * Flathub apps installed from Files or a terminal. Installs themselves run in [InstallQueue].
  */
-class StoreRegistry(private val appsDir: File, private val catalog: StoreCatalog) {
+class StoreRegistry(private val appsDir: File) {
     private val _userApps = MutableStateFlow(loadManifests())
     /** Launcher entries for store-installed apps, next to the bundled ones. */
     val userApps: StateFlow<List<PermissionManifest>> = _userApps
@@ -44,21 +44,6 @@ class StoreRegistry(private val appsDir: File, private val catalog: StoreCatalog
         _installed.value = store?.let { s ->
             runCatching { s.read("/var/lib/dpkg/status")?.let(::installedPackages) }.getOrNull()
         }
-    }
-
-    /** Adds the launcher entry for a freshly installed [app], reading its .desktop file. */
-    suspend fun register(app: StoreApp, store: ConfigStore) = withContext(Dispatchers.IO) {
-        val desktop = app.desktopId
-            ?.let { runCatching { store.read("/usr/share/applications/$it") }.getOrNull() }
-            ?.let(DesktopEntry::parse)
-        val icon = catalog.iconFile(app)?.let { src ->
-            File(appsDir, "icons/${app.pkg}.png").also { dst -> dst.parentFile?.mkdirs(); src.copyTo(dst, overwrite = true) }
-        }
-        val manifest = manifestFor(app, desktop, icon?.path)
-        File(appsDir, "${manifest.id}.json").apply { parentFile?.mkdirs() }
-            .writeText(json.encodeToString(PermissionManifest.serializer(), manifest))
-        _userApps.update { list -> list.filterNot { it.id == manifest.id } + manifest }
-        refreshInstalled(store)
     }
 
     /**
@@ -173,15 +158,6 @@ class StoreRegistry(private val appsDir: File, private val catalog: StoreCatalog
         val m = _userApps.value.firstOrNull { it.id == id }
         File(appsDir, "$id.json").delete()
         m?.iconFile?.let { File(it).delete() }
-        _userApps.update { list -> list.filterNot { it.id == id } }
-        refreshInstalled(store)
-    }
-
-    suspend fun unregister(app: StoreApp, store: ConfigStore?) = withContext(Dispatchers.IO) {
-        val id = idFor(app)
-        File(appsDir, "$id.json").delete()
-        File(appsDir, "icons/${app.pkg}.png").delete()
-        File(appsDir, "icons/$id.png").delete()
         _userApps.update { list -> list.filterNot { it.id == id } }
         refreshInstalled(store)
     }

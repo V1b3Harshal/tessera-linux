@@ -6,6 +6,7 @@
 package com.daryan.tessera.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,6 +22,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,6 +52,10 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -87,9 +93,6 @@ import com.daryan.tessera.BackendMode
 import com.daryan.tessera.LauncherViewModel
 import com.daryan.tessera.TerminalActivity
 import com.daryan.tessera.container.ConfigFile
-import com.daryan.tessera.store.CatalogState
-import com.daryan.tessera.store.StoreApp
-import com.daryan.tessera.store.StoreSource
 import com.daryan.tessera.container.PermissionManifest
 import com.daryan.tessera.files.FileBrowser
 import com.daryan.tessera.files.shellQuote
@@ -104,7 +107,6 @@ private class AlreadyOpen(val app: PermissionManifest, val args: List<String>, v
 enum class Destination(val label: String, val title: String, val icon: ImageVector) {
     Apps("Apps", "Linux", LauncherIcons.Apps),
     Files("Files", "Files", LauncherIcons.Folder),
-    Store("Store", "Store", LauncherIcons.Store),
     Sessions("Sessions", "Sessions", LauncherIcons.Terminal),
     Labs("Labs", "Labs", LauncherIcons.Lab),
     Setup("Setup", "Setup", Icons.Rounded.Settings),
@@ -125,7 +127,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val sessions by vm.sessions.sessions.collectAsStateWithLifecycle()
     val install by vm.installState.collectAsStateWithLifecycle()
     val removingLinux by vm.removingLinux.collectAsStateWithLifecycle()
-    val containerBusy by vm.containerBusy.collectAsStateWithLifecycle()
     val apps by vm.apps.collectAsStateWithLifecycle()
     // Apps installed from a terminal while the launcher was away show up when it's back.
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
@@ -150,7 +151,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val diagnosticsEnabled by vm.diagnosticsEnabled.collectAsStateWithLifecycle()
     val readiness by vm.readiness.collectAsStateWithLifecycle()
     val diagnosticsStatus by vm.diagnosticsStatus.collectAsStateWithLifecycle()
-    val linuxUpdate by vm.linuxUpdate.collectAsStateWithLifecycle()
     val linuxTools by vm.linuxTools.collectAsStateWithLifecycle()
     val displayWork by vm.displayWork.collectAsStateWithLifecycle()
     val agentApproval by vm.agentApproval.collectAsStateWithLifecycle()
@@ -169,13 +169,27 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
 
     var destination by rememberSaveable { mutableStateOf(Destination.Apps) }
     var openApp by remember { mutableStateOf<PermissionManifest?>(null) }
+    /** Several loopback ports found for one app: ask which web UI to open. */
+    var webChoice by remember { mutableStateOf<Pair<PermissionManifest, List<Int>>?>(null) }
     var addingTab by remember { mutableStateOf(false) }
+    var addMenu by remember { mutableStateOf(false) }
     var removingTab by remember { mutableStateOf<String?>(null) }
 
     var openConfig by remember { mutableStateOf<ConfigFile?>(null) }
-    var openStoreApp by remember { mutableStateOf<StoreApp?>(null) }
     var showQueue by remember { mutableStateOf(false) }
-    var showAbout by remember { mutableStateOf(false) }
+    var mcpOn by remember { mutableStateOf(com.daryan.tessera.agent.AgentBridge.enabled(context)) }
+    /** One switch: on turns on the bridge and lets every tool run without asking. */
+    val setMcp: (Boolean) -> Unit = { on ->
+        mcpOn = on
+        com.daryan.tessera.agent.AgentBridge.setEnabled(context, on)
+        val agent = (context.applicationContext as? com.daryan.tessera.LauncherApplication)?.container?.agent
+        if (on) {
+            vm.setAgentAllowAll(true)
+            agent?.start()
+        } else {
+            agent?.stop()
+        }
+    }
     var logSession by remember { mutableStateOf<String?>(null) }
     /** The Sessions title bar's Logs, opened on the newest session. */
     var showLogs by remember { mutableStateOf(false) }
@@ -187,26 +201,68 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     var graphicsApp by remember { mutableStateOf<PermissionManifest?>(null) }
     var execApp by remember { mutableStateOf<PermissionManifest?>(null) }
     var showSettings by remember { mutableStateOf(false) }
-    var showAgentPermissions by remember { mutableStateOf(false) }
+
     val filesUi = remember { FilesUi() }
     /** The Apps tab's search: a pill in its bar, opening to full-screen results. */
     val appSearch = rememberSearchBarState()
     val appQuery = rememberTextFieldState()
     val queue by vm.queue.collectAsStateWithLifecycle()
-    val catalog by vm.catalog.collectAsStateWithLifecycle()
-    val flathubCatalog by vm.flathubCatalog.collectAsStateWithLifecycle()
-    val storeSource by vm.storeSource.collectAsStateWithLifecycle()
-    val flathubReady by vm.flathubReady.collectAsStateWithLifecycle()
-    val flathubInstalled by vm.flathubInstalled.collectAsStateWithLifecycle()
     val flathubFsync by vm.flathubFsync.collectAsStateWithLifecycle()
-    val installedPackages by vm.installedPackages.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val launchApp: (PermissionManifest) -> Unit = { app ->
-        vm.launch(app) { started ->
+        val tile = if (Shortcut.isShortcut(app)) vm.shortcuts.value.firstOrNull { it.id == Shortcut.idOf(app) } else null
+        fun openTab(url: String, title: String) {
+            openApp = null
+            com.daryan.tessera.browser.WebSurfaceActivity.openWeb(context, url, title)
+        }
+        if (app.id == "browser" || tile?.kind == Shortcut.KIND_BROWSER) {
+            openTab("about:blank", "New tab")
+        } else if (tile?.kind == Shortcut.KIND_URL && tile.target.isNotBlank()) {
+            openTab(tile.target, app.name)
+        } else if (tile?.kind == Shortcut.KIND_FOLDER || tile?.kind == Shortcut.KIND_FILE) {
+            openApp = null
+            val folder = if (tile.kind == Shortcut.KIND_FILE) tile.target.substringBeforeLast('/') else tile.target
+            filesUi.goTo = Shortcut.androidFolder(folder)
+            destination = Destination.Files
+        } else if (Shortcut.isShortcut(app) && app.web != null) {
+            // A command that serves a local UI runs in the background; the tab is what you came for.
+            vm.launchWeb(app) { url ->
+                openApp = null
+                com.daryan.tessera.browser.WebSurfaceActivity.openWeb(
+                    context,
+                    url,
+                    app.name,
+                    app.web?.username?.takeIf { it.isNotBlank() },
+                    app.web?.password?.takeIf { it.isNotBlank() },
+                )
+            }
+        } else {
+            vm.launch(app) { started ->
+                openApp = null
+                destination = Destination.Sessions
+                if (started.terminal != null) TerminalActivity.open(context, started.session.id)
+            }
+        }
+    }
+    /** Starts another copy of [app], even when one is already running. */
+    val newSessionApp: (PermissionManifest) -> Unit = { app ->
+        vm.launch(app, reuse = false) { started ->
             openApp = null
             destination = Destination.Sessions
             if (started.terminal != null) TerminalActivity.open(context, started.session.id)
         }
+    }
+    /** Opens [app]'s web UI at [port], on loopback. */
+    fun openWeb(app: PermissionManifest, port: Int) {
+        val path = app.web?.path?.takeIf { it.isNotBlank() } ?: "/"
+        val url = "http://127.0.0.1:$port" + if (path.startsWith("/")) path else "/$path"
+        com.daryan.tessera.browser.WebSurfaceActivity.openWeb(
+            context,
+            url,
+            app.name,
+            app.web?.username?.takeIf { it.isNotBlank() },
+            app.web?.password?.takeIf { it.isNotBlank() },
+        )
     }
     // Apps granted shared-storage folders need Android's storage permission first. Launch
     // either way: if it's denied, the folder is simply empty inside the container.
@@ -221,14 +277,52 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val backupSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) { uri ->
         uri?.let(vm::backupLinux)
     }
+    // A restore starts the one terminal updater when it's through: a restored system is as old as
+    // the backup, so its packages are brought up to date in the same pass.
+    val restoreChosen: (android.net.Uri) -> Unit = { picked ->
+        vm.restoreLinux(picked) {
+            vm.openLinuxUpdater { started ->
+                if (started.terminal != null) TerminalActivity.open(context, started.session.id)
+            }
+        }
+    }
     val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(vm::restoreLinux)
+        uri?.let(restoreChosen)
     }
     val storageRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         pendingLaunch?.let(launchApp)
         pendingLaunch = null
     }
+    val phoneStorageApps by vm.phoneStorageApps.collectAsStateWithLifecycle()
+    val storageGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+        PackageManager.PERMISSION_GRANTED
+    val phoneStorageRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        vm.sharePhoneStorageWithAll()
+    }
+    val storagePromptPrefs = remember { context.getSharedPreferences("launcher", Context.MODE_PRIVATE) }
+    var showStoragePrompt by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(introSeen, storageGranted, phoneStorageApps) {
+        if (introSeen && phoneStorageApps == 0 && !storagePromptPrefs.getBoolean("phone-storage-prompt", false)) {
+            showStoragePrompt = true
+        }
+    }
+    fun sharePhoneStorage() {
+        storagePromptPrefs.edit().putBoolean("phone-storage-prompt", true).apply()
+        showStoragePrompt = false
+        if (storageGranted) {
+            vm.sharePhoneStorageWithAll()
+        } else {
+            phoneStorageRequest.launch(
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+            )
+        }
+    }
     val startApp: (PermissionManifest) -> Unit = { app ->
+        val tile = if (Shortcut.isShortcut(app)) vm.shortcuts.value.firstOrNull { it.id == Shortcut.idOf(app) } else null
+        if (app.id == "browser" || (tile != null && tile.kind != Shortcut.KIND_COMMAND)) {
+            // Tiles that open a page or a folder need no Linux start and no Android permission.
+            launchApp(app)
+        } else {
         val storage = app.permissions.drives ||
             app.permissions.filesystem.any { it.path.startsWith("/storage") || it.path.startsWith("/sdcard") }
         fun has(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -247,6 +341,13 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         } else {
             launchApp(app)
         }
+        }
+    }
+
+    // A tile that opens a page, a folder or the browser needs no options sheet: it just opens.
+    val openTile: (PermissionManifest) -> Unit = { app ->
+        val tile = if (Shortcut.isShortcut(app)) vm.shortcuts.value.firstOrNull { it.id == Shortcut.idOf(app) } else null
+        if (app.id == "browser" || (tile != null && tile.kind != Shortcut.KIND_COMMAND)) startApp(app) else openApp = app
     }
 
     // A terminal app waiting for the folder to start in; the Files tab chooses it, with the
@@ -264,9 +365,7 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         vm.showAppRequests.value = null
     }
 
-    // The store loads (or refreshes its week-old cache) when first opened.
     LaunchedEffect(destination, status) {
-        if (destination == Destination.Store && status != null) vm.openStore()
         // Setup is where diagnostics run: opening it writes the snapshot the audit asks for.
         if (destination == Destination.Setup && status != null) vm.onSetupOpened()
     }
@@ -366,12 +465,42 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val pagerState = rememberPagerState { tabs.size }
     val scope = rememberCoroutineScope()
     val motion = MaterialTheme.motionScheme
+
+    // Requests from the MCP bridge (ui.tab, ui.files.open, …): applied to the same state a tap
+    // changes, once the launcher is the screen in front.
+    LaunchedEffect(Unit) {
+        UiRequests.requests.collect { request ->
+            when (request) {
+                is UiRequests.Request.Tab -> Destination.entries
+                    .firstOrNull { it.name.equals(request.surface.name, ignoreCase = true) }
+                    ?.let { destination = it }
+                is UiRequests.Request.OpenFolder -> {
+                    destination = Destination.Files
+                    filesUi.goTo = request.path
+                }
+                is UiRequests.Request.Settings -> showSettings = request.open
+                is UiRequests.Request.Menu -> scope.launch { if (request.open) drawerState.open() else drawerState.close() }
+                null -> {}
+            }
+            if (request != null) UiRequests.clear()
+        }
+    }
+    LaunchedEffect(destination) { UiRequests.visibleTab = destination.name }
+    LaunchedEffect(vm.files.dir) { UiRequests.filesPath = vm.files.dir }
+    LaunchedEffect(vm.files.selection) { UiRequests.filesSelection = vm.files.selection.size }
     val blocker = vm.blocker(status, mode)
     val installMissing: (PermissionManifest, com.daryan.tessera.store.Missing) -> Unit = { app, missing ->
         val ok = vm.installMissing(app, missing)
         scope.launch { snackbar.showSnackbar(if (ok) "Looking for ${missing.label}; follow it under Installs" else blocker ?: "Linux isn't ready yet") }
     }
     val running = sessions.count { it.exitCode == null }
+    // Browser tabs live in another window, so the header counts them the same way Sessions does.
+    val browserTabs by androidx.compose.runtime.produceState(0) {
+        while (true) {
+            value = com.daryan.tessera.browser.WebBrowser.all().size
+            kotlinx.coroutines.delay(1_500)
+        }
+    }
     val config = LocalConfiguration.current
     val shortScreen = config.screenHeightDp < 480
 
@@ -394,31 +523,46 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                 val app = apps.firstOrNull { it.id == id }
                 if (app != null) startApp(app) else scope.launch { snackbar.showSnackbar("That app isn't installed") }
             }
+            val linuxInstalled = status?.let { st ->
+                when (mode) {
+                    BackendMode.CHROOT -> st.chrootRootfs == true
+                    else -> st.prootRootfs
+                }
+            } == true
             SideMenu(
                 status = MenuStatus(
                     mode = mode,
                     blocker = blocker.takeIf { status != null },
                     running = running,
-                    activeInstalls = queue.count { it.active },
+                    linuxInstalled = linuxInstalled,
+                    mcp = mcpOn,
+                    privilege = privilege,
                     update = updates.available?.version,
                 ),
                 actions = MenuActions(
                     terminal = closing { launchById("bash") },
                     rootShell = closing { launchById("root-shell") },
-                    installFile = closing { installFromFile() },
-                    installs = closing { showQueue = true },
-                    update = closing { updates.available?.let { openLink(it.url) } },
-                    copyDiagnostics = closing {
-                        scope.launch {
-                            val report = vm.diagnosticsReport()
-                            context.getSystemService(android.content.ClipboardManager::class.java)
-                                .setPrimaryClip(android.content.ClipData.newPlainText("Tessera diagnostics", report))
-                            snackbar.showSnackbar("Diagnostics copied, ready to paste")
+                    browser = closing {
+                        com.daryan.tessera.browser.WebSurfaceActivity.openWeb(context, "about:blank", "New tab")
+                    },
+                    mcp = setMcp,
+                    shizuku = closing {
+                        when (privilege?.shizuku) {
+                            com.daryan.tessera.container.Privilege.ShizukuState.Absent ->
+                                com.daryan.tessera.container.Privilege.openInstall(context)
+                            com.daryan.tessera.container.Privilege.ShizukuState.NeedsPermission -> vm.allowShizuku()
+                            else -> com.daryan.tessera.container.Privilege.openApp(context)
                         }
                     },
+                    requestRoot = closing { vm.refresh() },
+                    updateLinux = closing {
+                        vm.openLinuxUpdater { started ->
+                            if (started.terminal != null) TerminalActivity.open(context, started.session.id)
+                        }
+                    },
+                    setup = closing { destination = Destination.Setup },
                     settings = closing { showSettings = true },
-                    agentPermissions = closing { showAgentPermissions = true },
-                    about = closing { showAbout = true },
+                    update = closing { updates.available?.let { openLink(it.url) } },
                 ),
             )
         },
@@ -467,9 +611,12 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                         when (destination) {
                             Destination.Apps -> "${mode.label} · ${apps.size} apps"
                             Destination.Files -> ""
-                            Destination.Store -> ((if (storeSource == StoreSource.FLATHUB) flathubCatalog else catalog) as? CatalogState.Ready)
-                                ?.let { "${it.apps.size} apps from ${storeSource.label}" } ?: "Apps from ${storeSource.label}"
-                            Destination.Sessions -> if (running == 0) "Nothing running" else "$running running"
+                            Destination.Sessions -> when {
+                                running == 0 && browserTabs == 0 -> "Nothing running"
+                                running == 0 -> "$browserTabs browser ${if (browserTabs == 1) "tab" else "tabs"}"
+                                browserTabs == 0 -> "$running running"
+                                else -> "$running Linux · $browserTabs browser ${if (browserTabs == 1) "tab" else "tabs"}"
+                            }
                             Destination.Labs -> privilege?.backend?.let { "The phone's switches, through $it" }
                                 ?: "Needs Shizuku or root"
                             Destination.Setup -> blocker ?: "Ready to launch apps"
@@ -485,25 +632,40 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     containerColor = Color.Transparent,
                     scrolledContainerColor = Color.Transparent,
                 )
-                // The Store's history: every install and removal, with apt's output.
+                // Every install and removal, with apt's output.
                 val actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
                     // Where search used to be: the desktop, which opens its sheet like any app.
                     if (destination == Destination.Apps) {
                         apps.firstOrNull { it.desktop }?.let { desktop ->
                             IconButton(onClick = { openApp = desktop }) { Icon(LauncherIcons.Desktop, desktop.name) }
                         }
+                        Box {
+                            IconButton(onClick = { addMenu = true }) { Icon(Icons.Rounded.Add, "Add to home") }
+                            DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("New shortcut") },
+                                    leadingIcon = { Icon(Icons.Rounded.Add, null) },
+                                    onClick = { addMenu = false; editingShortcut = Shortcut(id = "", name = "", command = "") },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("New group tab") },
+                                    leadingIcon = { Icon(Icons.Rounded.Add, null) },
+                                    onClick = { addMenu = false; addingTab = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("New browser tab") },
+                                    leadingIcon = { Icon(LauncherIcons.Globe, null) },
+                                    onClick = {
+                                        addMenu = false
+                                        com.daryan.tessera.browser.WebSurfaceActivity.openWeb(context, "about:blank", "New tab")
+                                    },
+                                )
+                            }
+                        }
                     }
                     // What sessions printed, moved off their cards.
                     if (destination == Destination.Sessions) {
                         IconButton(onClick = { showLogs = true }) { Icon(LauncherIcons.Terminal, "Logs") }
-                    }
-                    if (destination == Destination.Store) {
-                        val active = queue.count { it.active }
-                        IconButton(onClick = { showQueue = true }) {
-                            BadgedBox(badge = { if (active > 0) Badge { Text("$active") } }) {
-                                Icon(LauncherIcons.History, "Recent installs")
-                            }
-                        }
                     }
                 }
                 if (destination == Destination.Apps) {
@@ -512,7 +674,7 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                         query = appQuery,
                         count = apps.size,
                         results = appResults,
-                        onOpen = { openApp = it },
+                        onOpen = openTile,
                         navigationIcon = menuButton,
                         actions = actions,
                     )
@@ -537,7 +699,7 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     QueueStrip(queue, onOpenQueue = { showQueue = true })
                 }
                 AnimatedVisibility(
-                    visible = destination == Destination.Apps,
+                    visible = destination == Destination.Apps && customTabs.isNotEmpty(),
                     enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
                     exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
                 ) {
@@ -579,11 +741,9 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
             when (d) {
                 Destination.Apps -> AppsPager(
                     tabs, pagerState, padding,
-                    onOpen = { openApp = it },
+                    onOpen = openTile,
                     pinned = pinned,
-                    favorites = favorites,
                     onTogglePin = { vm.tabStore.togglePinned(it.id) },
-                    onToggleFavorite = { vm.tabStore.toggleFavorite(it.id) },
                     onEditShortcut = { app -> vm.shortcuts.value.firstOrNull { it.id == Shortcut.idOf(app) }?.let { editingShortcut = it } },
                     onNewShortcut = { editingShortcut = Shortcut(id = "", name = "", command = "") },
                     onUninstall = { app ->
@@ -658,24 +818,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     },
                     onCancelPick = { pickingFor = null },
                 )
-                Destination.Store -> StoreScreen(
-                    source = storeSource,
-                    onSource = vm::setStoreSource,
-                    catalog = if (storeSource == StoreSource.FLATHUB) flathubCatalog else catalog,
-                    installed = { app ->
-                        if (app.source == StoreSource.FLATHUB) app.id in flathubInstalled else installedPackages?.contains(app.pkg)
-                    },
-                    flathubReady = flathubReady,
-                    flathubSetup = vm.flathubSetupJob(queue),
-                    onSetUpFlathub = {
-                        if (!vm.setupFlathub()) scope.launch { snackbar.showSnackbar(blocker ?: "Linux isn't ready yet") }
-                    },
-                    padding = padding,
-                    loadIcon = vm::loadStoreIcon,
-                    onRetry = { vm.openStore(refresh = true) },
-                    onOpenApp = { openStoreApp = it },
-                    onInstallFile = installFromFile,
-                )
                 Destination.Sessions -> SessionsScreen(
                     sessions,
                     padding,
@@ -696,10 +838,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     onEndProcess = { p -> scope.launch { com.daryan.tessera.container.ProcessMonitor.end(p.pid, p.uid, monitorSu) } },
                     missingFor = vm::missingFor,
                     onInstallMissing = installMissing,
-                    onStartDisplay = vm::startDisplay,
-                    onStopDisplay = vm::stopDisplay,
-                    displayStarting = displayWork.starting,
-                    displayStoppingPort = displayWork.stoppingPort,
                 )
                 Destination.Labs -> LabsScreen(
                     padding = padding,
@@ -719,9 +857,11 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     onLiftPhantomLimit = vm::liftPhantomLimit,
                     removingLinux = removingLinux,
                     onRemoveLinux = vm::removeChrootLinux,
-                    linuxUpdate = linuxUpdate,
-                    onCheckLinuxUpdate = vm::checkLinuxUpdates,
-                    onUpdateLinux = vm::updateLinux,
+                    onOpenLinuxUpdater = {
+                        vm.openLinuxUpdater { started ->
+                            if (started.terminal != null) TerminalActivity.open(context, started.session.id)
+                        }
+                    },
                     linuxTools = linuxTools,
                     onRefreshLinuxTools = vm::refreshLinuxTools,
                     onInstallLinuxTool = vm::installLinuxTool,
@@ -736,24 +876,26 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                         }
                     },
                     onShowIntro = { vm.setIntroSeen(false) },
+                    phoneStorageApps = phoneStorageApps,
+                    storagePermission = storageGranted,
+                    onSharePhoneStorage = { vm.sharePhoneStorageWithAll() },
+                    onRequestStoragePermission = {
+                        phoneStorageRequest.launch(
+                            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                        )
+                    },
                     readiness = readiness,
                     diagnosticsStatus = diagnosticsStatus,
                     onRefreshDiagnostics = { scope.launch { vm.refreshDiagnostics() } },
-                    onAgentPermissions = { showAgentPermissions = true },
                     backup = backupProgress,
                     onBackup = {
                         val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date())
                         backupSaver.launch("tessera-linux-${mode.short.lowercase()}-$day.tar.gz")
                     },
-                    onRestore = { backupPicker.launch(arrayOf("*/*")) },
-                    droidspaces = DroidspacesActions(
-                        select = vm::selectContainer,
-                        start = vm::startContainer,
-                        stop = vm::stopContainer,
-                        prepare = vm::prepareContainer,
-                        installTools = vm::installContainerTools,
-                    ),
-                    containerBusy = containerBusy,
+                    onRestore = restoreChosen,
+                    onPickFile = { backupPicker.launch(arrayOf("*/*")) },
+                    mcp = mcpOn,
+                    onMcp = setMcp,
                     privilege = privilege,
                     onAllowShizuku = vm::allowShizuku,
                 )
@@ -771,15 +913,9 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
             filesUnavailable = when {
                 store != null -> null
                 mode == BackendMode.CHROOT -> "Root access is needed to edit the chroot container"
-                mode == BackendMode.DROIDSPACES -> "Pick a Droidspaces container in Setup to edit its files"
                 else -> "Install Linux in Setup to edit its files"
             },
             onOpenFile = { openConfig = it },
-            customTabs = customTabs,
-            onAddTab = { addingTab = true },
-            onRemoveTab = { removingTab = it },
-            catalog = catalog,
-            onRefreshCatalog = { vm.openStore(refresh = true) },
             flathubFsync = flathubFsync,
             onFlathubFsync = vm::setFlathubFsync,
             activeInstalls = queue.count { it.active },
@@ -799,77 +935,17 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
             onStopAll = vm.sessions::stopAll,
             androidLinks = androidLinks,
             onAndroidLinks = vm::setAndroidLinks,
-            lowPower = lowPower,
-            onLowPower = vm::setLowPower,
             updates = updates,
             currentVersion = vm.updates.current,
             onUpdateChecks = vm.updates::setEnabled,
             onCheckUpdates = { vm.updates.check(force = true) },
             onOpenUpdate = { updates.available?.let { openLink(it.url) } },
-            onIntro = { showSettings = false; vm.setIntroSeen(false) },
-            onAbout = { showAbout = true },
-            // Keyed on the revision so the switch follows a change made here or on the policy page.
-            agentAllowAll = remember(agentPermissionRevision) { vm.agentAllAllowed() },
-            onAgentAllowAll = vm::setAgentAllowAll,
-            onAgentPermissions = { showSettings = false; showAgentPermissions = true },
             onClose = { showSettings = false },
-        )
-    } }
-
-    AnimatedVisibility(
-        visible = showAgentPermissions,
-        enter = slideInVertically(motion.defaultSpatialSpec()) { it } + fadeIn(motion.defaultEffectsSpec()),
-        exit = slideOutVertically(motion.fastSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec()),
-    ) { PageShown {
-        AgentPermissionsScreen(
-            tools = vm.agentTools(),
-            permissions = vm.agentPermissions,
-            revision = agentPermissionRevision,
-            onAccess = vm::setAgentToolAccess,
-            onAllAccess = vm::setAgentAllAccess,
-            onClearSession = vm::clearAgentSessionGrants,
-            onClose = { showAgentPermissions = false },
         )
     } }
 
     agentApproval?.let { request ->
         AgentApprovalDialog(request = request, onAnswer = vm::answerAgentApproval)
-    }
-
-    openStoreApp?.let { app ->
-        // The launcher entry for this package (or Flathub app), once it's been installed from here or bundled.
-        val flathub = app.source == StoreSource.FLATHUB
-        val entry = apps.firstOrNull { if (flathub) it.flatpak?.app == app.id else app.pkg in it.packages }
-        val key = vm.storeJobKey(app)
-        StoreAppSheet(
-            app = app,
-            icon = vm.storeIcon(app),
-            screenshots = { vm.storeScreenshots(app) },
-            installed = if (flathub) app.id in flathubInstalled else installedPackages?.contains(app.pkg),
-            blocker = blocker,
-            job = queue.lastOrNull { key in it.packages && it.active },
-            firstFlathub = flathub && flathubInstalled.isEmpty(),
-            onInstall = {
-                val first = flathub && flathubInstalled.isEmpty()
-                if (vm.storeInstall(app)) {
-                    openStoreApp = null
-                    scope.launch {
-                        snackbar.showSnackbar(
-                            if (first) "${app.name} added to installs. The first Flathub app brings its runtimes too, so it takes longer"
-                            else "${app.name} added to installs",
-                        )
-                    }
-                }
-            },
-            onOpen = entry?.let { e -> { openStoreApp = null; launchApp(e) } },
-            onUninstall = {
-                if (vm.storeUninstall(app)) {
-                    openStoreApp = null
-                    scope.launch { snackbar.showSnackbar("Removing ${app.name}") }
-                }
-            },
-            onDismiss = { openStoreApp = null },
-        )
     }
 
     updates.available?.takeIf { updates.announce && !updateLater }?.let { release ->
@@ -1021,14 +1097,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         )
     } }
 
-    AnimatedVisibility(
-        visible = showAbout,
-        enter = slideInVertically(motion.defaultSpatialSpec()) { it } + fadeIn(motion.defaultEffectsSpec()),
-        exit = slideOutVertically(motion.fastSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec()),
-    ) { PageShown {
-        AboutScreen(onClose = { showAbout = false })
-    } }
-
     // Config editor slides up over the launcher, like a full-screen sheet.
     val editing = openConfig
     AnimatedVisibility(
@@ -1045,6 +1113,48 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     } }
 
     FilesDialogs(vm.files, filesUi, onMessage = filesMessage)
+
+    if (showStoragePrompt) {
+        AlertDialog(
+            onDismissRequest = {
+                storagePromptPrefs.edit().putBoolean("phone-storage-prompt", true).apply()
+                showStoragePrompt = false
+            },
+            title = { Text("Let Linux see your files?") },
+            text = {
+                Text(
+                    "Agents like Hermes need the phone's photos and downloads by path. " +
+                        "Sharing phone storage mounts all of /storage/emulated/0 at /home/user/Phone " +
+                        "for every Linux app. You can narrow it per app later.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { sharePhoneStorage() }) { Text("Share phone storage") } },
+            dismissButton = {
+                TextButton(onClick = {
+                    storagePromptPrefs.edit().putBoolean("phone-storage-prompt", true).apply()
+                    showStoragePrompt = false
+                }) { Text("Later") }
+            },
+        )
+    }
+
+    webChoice?.let { (app, ports) ->
+        AlertDialog(
+            onDismissRequest = { webChoice = null },
+            title = { Text("${app.name} web UI") },
+            text = {
+                Column {
+                    Text("More than one loopback port is listening. Pick the web UI:")
+                    ports.forEach { port ->
+                        TextButton(onClick = { webChoice = null; openWeb(app, port) }) {
+                            Text("http://127.0.0.1:$port")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { webChoice = null }) { Text("Cancel") } },
+        )
+    }
 
     // Arranging ends with the Back button, or on leaving the home screen.
     androidx.activity.compose.BackHandler(enabled = editingHome) { editingHome = false }
@@ -1178,6 +1288,7 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     // Keyed by app: opening another app while one sheet is still sliding away gets a sheet of
     // its own, rather than taking over the closing one (whose end would then close it too).
     apps.firstOrNull { it.id == openApp?.id }?.let { app -> key(app.id) {
+        val live = sessions.firstOrNull { it.app.id == app.id && it.running }
         AppSheet(
             app = app,
             backend = vm.backend(mode) ?: vm.backend(BackendMode.PROOT)!!,
@@ -1185,6 +1296,19 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
             installed = vm.installed(app, status, mode),
             customTabs = customTabs,
             onToggleTab = { vm.tabStore.toggle(it, app.id) },
+            running = live,
+            onSwitch = live?.let {
+                {
+                    openApp = null
+                    if (it.terminal != null) TerminalActivity.open(context, it.session.id)
+                    else vm.sessions.showWindow(it.session.id)
+                }
+            },
+            onNewSession = { newSessionApp(app) },
+            onOpenWeb = { ports ->
+                val only = ports.singleOrNull()
+                if (only != null) openWeb(app, only) else webChoice = app to ports
+            },
             // One desktop at a time: opening it again goes back to the one running.
             onLaunch = {
                 val runningDesktop = if (app.desktop) sessions.firstOrNull { it.app.id == app.id && it.running } else null
@@ -1193,7 +1317,10 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     vm.sessions.showWindow(runningDesktop.session.id)
                 } else startApp(app)
             },
-            onLaunchIn = if (!app.gui) ({
+            onLaunchIn = if (!app.gui && app.id != "browser" &&
+                vm.shortcuts.value.firstOrNull { Shortcut.isShortcut(app) && it.id == Shortcut.idOf(app) }
+                    ?.kind.let { it == null || it == Shortcut.KIND_COMMAND }
+            ) ({
                 pickingFor = app
                 openApp = null
                 destination = Destination.Files
@@ -1212,20 +1339,51 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
 
     if (addingTab) {
         var name by remember { mutableStateOf("") }
+        var query by remember { mutableStateOf("") }
+        var picked by remember { mutableStateOf(setOf<String>()) }
         AlertDialog(
             onDismissRequest = { addingTab = false },
-            title = { Text("New tab") },
+            title = { Text("New group tab") },
             text = {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it.take(24) },
-                    singleLine = true,
-                    label = { Text("Name") },
-                )
+                Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it.take(24) },
+                        singleLine = true,
+                        label = { Text("Name") },
+                    )
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        label = { Text("Find a tile") },
+                    )
+                    val shown = apps.filter {
+                        query.isBlank() || it.name.contains(query, ignoreCase = true) ||
+                            it.description.contains(query, ignoreCase = true)
+                    }
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                        items(shown, key = { it.id }) { app ->
+                            Row(
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    picked = if (app.id in picked) picked - app.id else picked + app.id
+                                }.padding(vertical = 4.dp),
+                            ) {
+                                androidx.compose.material3.Checkbox(checked = app.id in picked, onCheckedChange = null)
+                                Spacer(Modifier.width(8.dp))
+                                AppGlyph(app, 24.dp, MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Text(app.name, maxLines = 1)
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 TextButton(enabled = name.isNotBlank(), onClick = {
                     vm.tabStore.add(name)
+                    picked.forEach { vm.tabStore.toggle(name.trim(), it) }
                     addingTab = false
                     scope.launch { pagerState.animateScrollToPage(tabs.size) }
                 }) { Text("Create") }

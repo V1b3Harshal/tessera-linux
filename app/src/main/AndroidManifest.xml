@@ -92,11 +92,13 @@
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
 
-        <!-- A Linux display (noVNC on loopback) in its own task, so it stays open beside the
-             terminal that started it and has its own card in Recents. -->
+        <!-- Every web surface in one window: an app's loopback web UI, or a Linux display through
+             noVNC. Tabs let a harness UI stay open beside another; on its own task so Back returns
+             to the launcher and file uploads (a harness attaching a photo) work. -->
         <activity
-            android:name=".DisplayViewerActivity"
+            android:name=".browser.WebSurfaceActivity"
             android:exported="false"
+            android:taskAffinity="com.daryan.tessera.browser"
             android:theme="@style/Theme.Tessera"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
@@ -120,15 +122,12 @@
         <receiver android:name=".container.LinuxNotifier$Dismissed" android:exported="false" />        <!-- A button of a Linux media player's controls (LinuxMediaControls). -->
         <receiver android:name=".container.LinuxMediaControls$Button" android:exported="false" />
 
-        <!-- One task per terminal session, so each gets its own card in Recents. Both name their
-             task "<app> (Linux)" (brandForRecents); the label is for launchers that ignore that. -->
+        <!-- One terminal screen in Tessera's own task: opening another session reuses it, and
+             Back lands on the launcher instead of adding a card to Recents. -->
         <activity
             android:name=".TerminalActivity"
             android:label="@string/linux_terminal_label"
             android:exported="false"
-            android:taskAffinity=""
-            android:documentLaunchMode="intoExisting"
-            android:autoRemoveFromRecents="true"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
 

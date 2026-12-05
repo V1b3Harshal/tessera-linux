@@ -10,8 +10,6 @@ import android.os.Process
 import com.termux.x11.LorieApp
 import kotlin.math.roundToInt
 import com.daryan.tessera.container.ChrootBackend
-import com.daryan.tessera.container.DroidspacesBackend
-import com.daryan.tessera.container.DroidspacesContainer
 import com.daryan.tessera.container.HostDns
 import com.daryan.tessera.container.FakeProc
 import com.daryan.tessera.container.GpuDriver
@@ -26,11 +24,9 @@ import com.daryan.tessera.container.SessionManager
 import com.daryan.tessera.container.X11Server
 import com.daryan.tessera.container.InstallState
 import com.daryan.tessera.container.PermissionManifest
-import com.daryan.tessera.store.CatalogState
 import com.daryan.tessera.store.InstallQueue
 import com.daryan.tessera.store.JobState
 import com.daryan.tessera.store.QueueAction
-import com.daryan.tessera.store.StoreCatalog
 import com.daryan.tessera.store.StoreRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +94,10 @@ class LauncherApplication : LorieApp() {
             // its window after the session has already ended, so a running session here means
             // the user closed its card in Recents.
             if (!activity.isFinishing || activity.isChangingConfigurations) return
+            // The terminal now lives in Tessera's own task: Back finishes this screen to show
+            // the launcher, and the session keeps running in Sessions. Swiping Tessera away
+            // in Recents ends the process, and the sessions with it.
+            if (activity is TerminalActivity) return
             val session = sessionOf(activity)?.takeIf { it.running } ?: return
             // A window of its own closed in Recents: close that X window, not the whole app.
             // Not when it ended because its X window was gone: X reuses the id, and the close
@@ -184,11 +184,7 @@ class LauncherContainer(private val app: Application) {
     /** Linux themes the user imported (Settings, Appearance). */
     val linuxThemes = com.daryan.tessera.container.LinuxThemes(java.io.File(app.filesDir, "themes"))
     val sessions = SessionManager(app, scope, paths, diagnostics, appearance, linuxThemes)
-    val catalog = StoreCatalog(java.io.File(app.filesDir, "store"), scope)
-    /** Flathub's catalog, for the Store tab's Flathub side (once Flathub is set up). */
-    val flathub = com.daryan.tessera.store.FlathubCatalog(java.io.File(app.filesDir, "store"), scope)
-    val screenshots = com.daryan.tessera.store.Screenshots(java.io.File(app.cacheDir, "screenshots"))
-    val registry = StoreRegistry(java.io.File(app.filesDir, "apps"), catalog)
+    val registry = StoreRegistry(java.io.File(app.filesDir, "apps"))
     val installer = RootfsInstaller(
         paths, OciRegistry(), scope, Process.myUid(), Process.myUid(),
         dns = { HostDns.servers(app) },
@@ -200,6 +196,8 @@ class LauncherContainer(private val app: Application) {
     val queue = InstallQueue(scope, paths)
     /** Commands the user put on the launcher as icons (the Shortcuts tab). */
     val shortcuts = ShortcutStore(java.io.File(app.filesDir, "shortcuts.json"))
+    /** Launcher tabs the user made, and the apps pinned or favorited. */
+    val tabStore = com.daryan.tessera.TabStore(app)
     /** Apps installed in the container outside the Store (apt in a terminal, a .deb). */
     val systemApps = com.daryan.tessera.store.SystemApps()
     /** Permissions the user changed in an app's sheet; applied over its manifest. */
@@ -214,6 +212,9 @@ class LauncherContainer(private val app: Application) {
 
     /** Looks for newer versions of Tessera among its releases. */
     val updates = UpdateChecker(app, scope)
+
+    /** Other Android devices this phone drives through the guest's adb. */
+    val remoteDevices by lazy { com.daryan.tessera.container.RemoteDevices(app, this) }
 
     /** Whether this run already ended what earlier runs left running in chroot mode. */
     @Volatile var chrootSwept = false
@@ -242,7 +243,6 @@ class LauncherContainer(private val app: Application) {
             // Whatever a previous run of the app left behind can't be in use any more.
             ProcessTree.killLeftovers(Process.myPid(), Process.myUid())
             HostProbe.installChrootScript(app, paths)
-            HostProbe.installDroidspacesScript(app, paths)
             // Refreshed every start so btime and the CPU count stay current.
             FakeProc.write(paths.fakeProcDir)
             runCatching { FakeProc.clearSveShaders(paths.prootRootfs) }
@@ -282,15 +282,10 @@ class LauncherContainer(private val app: Application) {
                 }
             }
         }
-        for ((name, state) in listOf("Store catalog" to catalog.state, "Flathub catalog" to flathub.state)) {
-            scope.launch { state.collect { if (it is CatalogState.Failed) diagnostics.recordFailure("Loading the $name", it.message) } }
-        }
     }
 
     fun proot() = ProotBackend(paths, FakeProc.NAMES, appId = Process.myUid() to Process.myUid(), dns = { HostDns.servers(app) })
     fun chroot(su: String) = ChrootBackend(paths, su, dns = { HostDns.servers(app) })
-    fun droidspaces(su: String, binary: String, target: DroidspacesContainer) =
-        DroidspacesBackend(paths, su, binary, target)
 
     /**
      * Agents' hands. Started once the app does: a socket in app storage, bound into every

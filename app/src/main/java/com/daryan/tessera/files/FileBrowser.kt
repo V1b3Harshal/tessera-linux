@@ -71,7 +71,7 @@ data class FilesEngine(
     val key: String,
     val backend: ContainerBackend?,
     val blocker: String?,
-    /** Real root inside the container (chroot, Droidspaces), not PRoot's make-believe one. */
+    /** Real root inside the container (chroot), not PRoot's make-believe one. */
     val realRoot: Boolean = false,
 )
 
@@ -275,7 +275,6 @@ class FileBrowser(
         val at = when {
             android -> path
             engine?.key == "CHROOT" -> paths.chrootRootfs.parentFile?.path ?: "/data"
-            engine?.key == "DROIDSPACES" -> "/data/local"
             else -> paths.prootRootfs.path
         }
         val s = StatFs(at)
@@ -290,10 +289,11 @@ class FileBrowser(
     // ---- Navigation ----
 
     fun open(path: String) {
-        if (path == dir) return reload()
+        val target = normalize(path)
+        if (target == dir) return reload()
         history.addLast(dir)
         if (history.size > 100) history.removeFirst()
-        show(path)
+        show(target)
     }
 
     /** Back: the search, then the selection, then the previous folder. False when there's nothing to go back to. */
@@ -901,6 +901,15 @@ class FileBrowser(
         const val PLACES = ""
         const val PHONE = "/storage/emulated/0"
         const val HOME = "/home/user"
+
+        /** Android's two older names for the same storage, so /sdcard shows as Phone storage. */
+        fun normalize(path: String): String = when {
+            path == "/sdcard" -> PHONE
+            path.startsWith("/sdcard/") -> PHONE + path.removePrefix("/sdcard")
+            path == "/storage/self/primary" -> PHONE
+            path.startsWith("/storage/self/primary/") -> PHONE + path.removePrefix("/storage/self/primary")
+            else -> path
+        }
         const val DOWNLOADS = "$PHONE/Download"
 
         /**

@@ -39,7 +39,7 @@ mount --make-rprivate /
 # each launch so systems set up by an older build get the current list.
 mkdir -p "$R/etc/profile.d"
 cat > "$R/etc/profile.d/00-tessera-path.sh" <<'TESSERA_PATH'
-for d in "$HOME/.local/bin" "$HOME/.opencode/bin" "$HOME/.bun/bin" "$HOME/.npm-global/bin" "$HOME/.cargo/bin" "$HOME/.local/share/pnpm" "$HOME/.deno/bin" "$HOME/go/bin" "$HOME/.linuxbrew/bin" /home/linuxbrew/.linuxbrew/bin /run/tessera; do
+for d in "$HOME/.local/bin" "$HOME/.opencode/bin" "$HOME/.bun/bin" "$HOME/.npm-global/bin" "$HOME/.cargo/bin" "$HOME/.local/share/pnpm" "$HOME/.deno/bin" "$HOME/go/bin" "$HOME/.linuxbrew/bin" /home/user/.local/bin /home/user/.opencode/bin /home/user/.bun/bin /home/user/.npm-global/bin /home/user/.cargo/bin /home/user/.local/share/pnpm /home/user/.deno/bin /home/user/go/bin /home/user/.linuxbrew/bin /home/linuxbrew/.linuxbrew/bin /run/tessera; do
   case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH" ;; esac
 done
 export PATH

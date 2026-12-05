@@ -7,7 +7,8 @@ workflow changes.
 
 An Android app that runs Debian programs as native-looking windows. Kotlin +
 Jetpack Compose; a Linux guest runs under PRoot (no root) or chroot (root), and
-its X11 windows are presented by `X11Window`/`DisplayViewerActivity`. An MCP
+its X11 windows are presented by `X11Window`; web UIs and noVNC displays share
+`WebSurfaceActivity`. An MCP
 bridge (`agent/`) lets a coding agent drive Android and the guest.
 
 Main source areas, under `app/src/main/java/com/daryan/tessera/`:

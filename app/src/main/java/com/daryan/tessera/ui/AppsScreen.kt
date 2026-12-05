@@ -179,9 +179,7 @@ fun AppsPager(
     padding: PaddingValues,
     onOpen: (PermissionManifest) -> Unit,
     pinned: List<String>,
-    favorites: List<String>,
     onTogglePin: (PermissionManifest) -> Unit,
-    onToggleFavorite: (PermissionManifest) -> Unit,
     onUninstall: (PermissionManifest) -> Unit,
     onEditShortcut: (PermissionManifest) -> Unit,
     onNewShortcut: () -> Unit,
@@ -210,7 +208,6 @@ fun AppsPager(
         AppTile(
             app, rise,
             pinned = app.id in pinned,
-            favorite = app.id in favorites,
             size = layout.iconSize,
             showLabels = layout.showLabels,
             editing = editing,
@@ -219,7 +216,6 @@ fun AppsPager(
             onHide = { onHide(app) },
             onClick = { onOpen(app) },
             onTogglePin = { onTogglePin(app) },
-            onToggleFavorite = { onToggleFavorite(app) },
             onUninstall = { onUninstall(app) },
             onEdit = if (Shortcut.isShortcut(app)) ({ onEditShortcut(app) }) else null,
             // A shortcut's "Edit" already is its command; everything else gets this.
@@ -596,7 +592,6 @@ private fun AppTile(
     /** Its place in the grid, for the staggered entrance; null shows it at once. */
     index: Int?,
     pinned: Boolean,
-    favorite: Boolean,
     size: HomeIconSize,
     showLabels: Boolean,
     /** While icons are being arranged, holding one lifts it (the grid's doing): no opening, no menu. */
@@ -606,7 +601,6 @@ private fun AppTile(
     onHide: () -> Unit,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
-    onToggleFavorite: () -> Unit,
     onUninstall: () -> Unit,
     /** For shortcuts: edit it (and Delete replaces Uninstall). */
     onEdit: (() -> Unit)?,
@@ -673,11 +667,10 @@ private fun AppTile(
         ) {
             AppGlyph(app, size.glyphDp.dp, onContainer, Modifier.graphicsLayer { rotationZ = -spin })
         }
-        if (pinned || favorite) {
+        if (pinned) {
             Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 val tint = MaterialTheme.colorScheme.primary
-                if (pinned) Icon(LauncherIcons.Pin, "Pinned", Modifier.size(14.dp), tint = tint)
-                if (favorite) Icon(Icons.Rounded.Star, "Favorite", Modifier.size(14.dp), tint = tint)
+                Icon(LauncherIcons.Pin, "Pinned", Modifier.size(14.dp), tint = tint)
             }
             Spacer(Modifier.height(2.dp))
         } else {
@@ -708,11 +701,6 @@ private fun AppTile(
             text = { Text(if (pinned) "Unpin" else "Pin to top") },
             leadingIcon = { Icon(LauncherIcons.Pin, null) },
             onClick = { menu = false; onTogglePin() },
-        )
-        DropdownMenuItem(
-            text = { Text(if (favorite) "Remove from favorites" else "Add to favorites") },
-            leadingIcon = { Icon(Icons.Rounded.Star, null) },
-            onClick = { menu = false; onToggleFavorite() },
         )
         if (homeScreen) {
             val context = LocalContext.current

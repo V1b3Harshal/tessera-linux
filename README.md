@@ -178,7 +178,7 @@ for anything graphical. Tessera does all of it from one app:
 | | Termux | AnLinux / Andronix | Tessera |
 |---|---|---|---|
 | Terminal with a real shell | ✅ | via Termux | ✅ built in, extra keys, pinch to zoom |
-| Full Linux distro (Debian, glibc) | ❌ its own package set | ✅ by script, in PRoot | ✅ one tap, PRoot **or chroot**, or your own Droidspaces container |
+| Full Linux distro (Debian, glibc) | ❌ its own package set | ✅ by script, in PRoot | ✅ one tap, PRoot **or chroot** |
 | No root needed | ✅ | ✅ | ✅ |
 | Real chroot with root, kernel-enforced sandboxes | ❌ | partly | ✅ |
 | GUI apps | X11 add-on | a whole desktop over VNC | ✅ each app in its own Android window |
@@ -196,8 +196,7 @@ have. So `flatpak run` simply can't work on a phone. Tessera runs Flathub apps a
 - **Flatpak installs, Tessera runs.** `flatpak` downloads apps and runtimes as usual; Tessera then
   builds each app's world itself: the runtime mounted at `/usr`, the app at `/app`, the runtime's
   GL drivers where it expects them. In PRoot mode that's done with path translation, **no root
-  at all**; in chroot mode with a private mount namespace; in Droidspaces, inside each launch's
-  private mount namespace in the selected container.
+  at all**; in chroot mode with a private mount namespace.
 - **Full integration, not a side door.** A Flathub app gets the same window, Recents cards,
   keyboard, sound, clipboard, theme and per-app permissions as every Debian app.
 - **On the GPU.** Tessera's own Turnip driver loads inside Flathub's runtimes: OpenGL 4.6 on
@@ -328,31 +327,10 @@ GPU, and a GPU meter for the whole phone. What apps printed is under **Logs** in
 ### 🔒 Every app in its own sandbox
 - Each app runs in a container that gets **only what it's granted**: specific folders (read-only
   or not), network, sound, a display, devices. Change any of it from the app's page.
-- Three engines, and the app tells you honestly which permissions each one can enforce:
+- Two engines, and the app tells you honestly which permissions each one can enforce:
   - **PRoot mode** works on any phone, no root. Its limits are best-effort.
   - **Chroot mode** (Magisk, KernelSU and forks like SukiSU, or APatch) enforces every permission
     with kernel namespaces and an unprivileged user, and runs faster.
-  - **Droidspaces mode** *(root)* runs apps in a container of your own,
-    [below](#-your-own-containers-with-droidspaces-new-experimental).
-
-### 🧊 Your own containers, with Droidspaces *(new, experimental)*
-Already run Linux containers with [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)?
-Pick one in Setup and Tessera runs its apps the way it runs its own: each in an Android window,
-with its own Recents card, theme, sound, GPU and per-app permissions.
-- **Debian, Ubuntu and their family:** Debian, Ubuntu, Kali, Mint and other systems built on them.
-  Setup reads what each container is and blocks the ones Tessera can't drive yet (Arch is on the
-  [roadmap](docs/ROADMAP.md#phase-8-droidspaces-containers)). If the container lacks the tools
-  Tessera's launcher needs, **Install util-linux** adds them.
-- **Each container its own apps.** The Apps tab lists what's in the picked container, its own menu
-  entries included, and nothing installed elsewhere.
-- **The right store.** The Store reads the container's own catalog: Debian's for its release,
-  Ubuntu's archive for Ubuntu and its derivatives, Debian testing's for Kali. When a package
-  a derivative lacks is needed, Debian 13's sources fill the gap at low priority, so nothing the
-  system has is ever replaced.
-- **Flathub inside** too, in the container's own Flathub.
-- It's **less secure than chroot mode**: the rest of the container can reach every app's windows,
-  and apps see all of its devices. Use chroot mode for apps you don't trust. Details in
-  [docs/DROIDSPACES.md](docs/DROIDSPACES.md).
 
 ### 📺 Cast to a TV, use the phone as the trackpad
 - Send an app to a TV or monitor, by cable or wireless display, at a resolution that suits it.
@@ -449,8 +427,7 @@ makes).
 | New in 0.8.0: .flatpak files, AppImages, backup and restore, Open in Android, media controls, microphone, compositing, update notices | 🧪 New; built and unit-tested, not yet confirmed on a phone |
 | GPU acceleration (Turnip + Zink) in PRoot mode | ✅ Works on Adreno 740 |
 | Chroot mode with root | ✅ Works with Magisk and SukiSU (KernelSU forks since 0.5.5), GPU included |
-| Droidspaces containers (Debian, Ubuntu, Kali, Mint…) | 🧪 New; Debian and Flathub apps confirmed in a Kali container; Ubuntu not yet run; Arch and phone adb not yet |
-| Flathub apps (install from the Store, launch, GPU) | ✅ Works in PRoot and chroot; in Droidspaces confirmed in a Kali container |
+| Flathub apps (install from the Store, launch, GPU) | ✅ Works in PRoot and chroot |
 | Desktop (xfwm4, dock, Start menu, wallpaper) | ✅ Works |
 | Material You theming, live dark mode (GTK, libadwaita, Qt, LibreOffice, Firefox) | ✅ Works |
 | Live per-app scaling, white pointer, window panel | ✅ Works |
@@ -497,8 +474,7 @@ flowchart LR
   each its own Android task.
 - **Flathub apps:** Debian's flatpak installs them; Tessera runs them in a root of their own
   (runtime at /usr, app at /app) beside the session's helpers, sharing its X socket, D-Bus and
-  sound, with no bubblewrap. Droidspaces builds that root inside the selected container's private
-  per-app mount namespace; this code path is implemented but still needs device-level testing.
+  sound, with no bubblewrap.
 - **Theming:** a per-session theme (adw-gtk3 recolored from Android's Material colors), xsettingsd,
   and a small settings portal on the session bus; rewritten live when Android's colors change.
 - **Graphics:** frames from Zink reach the X server as images (Kopper and Vulkan's software
@@ -578,7 +554,7 @@ install with apt or as a .deb for arm64. Electron apps like VS Code work.
 
 **Flatpak needs bubblewrap. How does Flathub work here?** Flatpak only installs; Tessera runs the
 apps itself, building each one's file system (runtime at /usr, app at /app) with PRoot or a mount
-namespace instead of bubblewrap. Droidspaces does the same inside its per-app namespace. That also
+namespace instead of bubblewrap. That also
 means no Flatpak sandbox: Tessera's own per-app permissions apply instead.
 
 **Why isn't it on Google Play?** Play requires a newer target API level, and those forbid running

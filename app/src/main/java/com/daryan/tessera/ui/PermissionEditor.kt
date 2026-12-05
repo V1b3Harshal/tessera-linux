@@ -47,6 +47,10 @@ import com.daryan.tessera.container.Enforcement
 import com.daryan.tessera.container.FsGrant
 import com.daryan.tessera.container.PermissionManifest
 import com.daryan.tessera.container.Permissions
+import com.daryan.tessera.container.PhoneStorage
+import com.daryan.tessera.container.hasPhoneStorage
+import com.daryan.tessera.container.withPhoneStorage
+import com.daryan.tessera.container.withoutPhoneStorage
 
 /** Android folders offered for sharing, and where each appears in the container. */
 private val SHARED_FOLDERS = listOf(
@@ -143,13 +147,28 @@ fun PermissionEditor(
             )
             Divider()
 
+            SwitchRow(
+                "Phone storage",
+                if (p.hasPhoneStorage()) "All of Android's shared storage at /home/user/Phone and /storage/emulated/0"
+                else "Share photos, downloads and every other file on the phone",
+                p.hasPhoneStorage(), pill(Capability.FILESYSTEM, true),
+            ) { on ->
+                change(if (on) p.withPhoneStorage() else p.withoutPhoneStorage())
+            }
+            Divider()
+
             ListSection(
                 title = "Files",
                 empty = "Only its own files",
-                items = p.filesystem.map { g ->
-                    val name = g.path.removePrefix("$STORAGE/").ifEmpty { "All storage" }
-                    "$name → ${g.mountAt}" + if (g.readOnly) " (read-only)" else ""
-                },
+                items = p.filesystem
+                    .filterNot {
+                        it.path == PhoneStorage.ANDROID &&
+                            (it.mountAt == PhoneStorage.GUEST || it.mountAt == PhoneStorage.ANDROID)
+                    }
+                    .map { g ->
+                        val name = g.path.removePrefix("$STORAGE/").ifEmpty { "All storage" }
+                        "$name → ${g.mountAt}" + if (g.readOnly) " (read-only)" else ""
+                    },
                 enforcement = pill(Capability.FILESYSTEM, true),
                 addLabel = "Share a folder",
                 onAdd = { addingFolder = true },

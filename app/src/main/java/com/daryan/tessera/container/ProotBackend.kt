@@ -43,7 +43,7 @@ class ProotBackend(
             // and programs like xterm refuse to run when dropping privileges fails.
             else appId?.let { (uid, gid) -> add("--change-id=$uid:$gid") }
             add("--rootfs=${paths.prootRootfs.invariantSeparatorsPath}")
-            add("--cwd=${app.cwd ?: if (p.root) "/root" else "/home/user"}")
+            add("--cwd=${app.cwd ?: guestHome(app)}")
             bind("/dev")
             bind("/proc")
             fakeProc.forEach { bind(File(paths.fakeProcDir, it).invariantSeparatorsPath, "/proc/$it") }
@@ -207,13 +207,20 @@ internal fun uiScaleEnv(percent: Int): Map<String, String> {
     )
 }
 
+/** The root shell is the one root session that starts in root's own home. */
+private const val ROOT_SHELL = "root-shell"
+
+/** Where an app starts: the root shell in /root, everything else in the user's home. */
+internal fun guestHome(app: PermissionManifest): String =
+    if (app.permissions.root && app.id != ROOT_SHELL) "/home/user" else if (app.permissions.root) "/root" else "/home/user"
+
 /** Environment inside the container; shared by both backends. */
 internal fun guestEnv(app: PermissionManifest, session: Session): Map<String, String> = buildMap {
     val p = app.permissions
-    put("HOME", if (p.root) "/root" else "/home/user")
+    put("HOME", guestHome(app))
     put("USER", if (p.root) "root" else "user")
     put("PATH", ContainerPaths.GUEST_PATH)
-    // Read by the chroot and Droidspaces entry scripts; PRoot gets it as --cwd.
+    // Chroot reads it as the start folder; PRoot gets it as --cwd.
     app.cwd?.let { put("TESSERA_CWD", it) }
     // The GUI wrapper switches to the phone's language when the guest has its locale.
     put("LANG", "C.UTF-8")
@@ -295,7 +302,7 @@ internal fun ensureGuestPath(root: File) {
         dropIn.parentFile?.mkdirs()
         dropIn.writeText(
             """
-            for d in "${'$'}HOME/.local/bin" "${'$'}HOME/.opencode/bin" "${'$'}HOME/.bun/bin" "${'$'}HOME/.npm-global/bin" "${'$'}HOME/.cargo/bin" "${'$'}HOME/.local/share/pnpm" "${'$'}HOME/.deno/bin" "${'$'}HOME/go/bin" "${'$'}HOME/.linuxbrew/bin" /home/linuxbrew/.linuxbrew/bin /run/tessera; do
+            for d in "${'$'}HOME/.local/bin" "${'$'}HOME/.opencode/bin" "${'$'}HOME/.bun/bin" "${'$'}HOME/.npm-global/bin" "${'$'}HOME/.cargo/bin" "${'$'}HOME/.local/share/pnpm" "${'$'}HOME/.deno/bin" "${'$'}HOME/go/bin" "${'$'}HOME/.linuxbrew/bin" /home/user/.local/bin /home/user/.opencode/bin /home/user/.bun/bin /home/user/.npm-global/bin /home/user/.cargo/bin /home/user/.local/share/pnpm /home/user/.deno/bin /home/user/go/bin /home/user/.linuxbrew/bin /home/linuxbrew/.linuxbrew/bin /run/tessera; do
               case ":${'$'}PATH:" in *":${'$'}d:"*) ;; *) PATH="${'$'}d:${'$'}PATH" ;; esac
             done
             export PATH

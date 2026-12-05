@@ -74,7 +74,6 @@ import com.daryan.tessera.container.ConfigFile
 import com.daryan.tessera.container.GpuDriverKind
 import com.daryan.tessera.container.HostStatus
 import com.daryan.tessera.container.InstallState
-import com.daryan.tessera.store.CatalogState
 import kotlin.math.roundToInt
 
 /**
@@ -87,11 +86,6 @@ fun SettingsScreen(
     /** Why the system files can't be edited, or null when they can. */
     filesUnavailable: String?,
     onOpenFile: (ConfigFile) -> Unit,
-    customTabs: List<CustomTab>,
-    onAddTab: () -> Unit,
-    onRemoveTab: (String) -> Unit,
-    catalog: CatalogState,
-    onRefreshCatalog: () -> Unit,
     /** Whether Flathub installs flush each file to storage as they write it. */
     flathubFsync: Boolean,
     onFlathubFsync: (Boolean) -> Unit,
@@ -117,21 +111,12 @@ fun SettingsScreen(
     /** Whether web links Linux apps open go to Android's apps (#17). */
     androidLinks: Boolean,
     onAndroidLinks: (Boolean) -> Unit,
-    /** Low power mode: Tessera's own screens without blur (#21). */
-    lowPower: Boolean,
-    onLowPower: (Boolean) -> Unit,
     /** What the update check found, this build's version, and the check's switch and button. */
     updates: UpdateState,
     currentVersion: String,
     onUpdateChecks: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenUpdate: () -> Unit,
-    onIntro: () -> Unit,
-    onAbout: () -> Unit,
-    /** The broad switch for tools that change the phone, and their per-tool page. */
-    agentAllowAll: Boolean,
-    onAgentAllowAll: (Boolean) -> Unit,
-    onAgentPermissions: () -> Unit,
     onClose: () -> Unit,
 ) {
     val back = rememberBackSwipe(onBack = onClose)
@@ -253,18 +238,6 @@ fun SettingsScreen(
                 )
             }
 
-            Group("Touch in Linux windows") {
-                Note("What a finger does in apps that haven't been given their own mode. An app's own is set from its window's panel.")
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    InputChoices(
-                        mode = X11Input.defaultMode(context),
-                        onMode = { X11Input.setDefaultMode(context, it) },
-                        longPress = X11Input.longPressRightClick(context),
-                        onLongPress = { X11Input.setLongPressRightClick(context, it) },
-                    )
-                }
-            }
-
             Group("Linux and Android") {
                 Row(
                     LauncherIcons.Apps, "Open links on the phone",
@@ -275,47 +248,8 @@ fun SettingsScreen(
                 Note("Either way, Linux apps list Open in Android among the apps a file or link can be opened with, and phone numbers, mail addresses and map links go to the phone.")
             }
 
-            Group("Tessera's screens") {
-                Row(
-                    LauncherIcons.Monitor, "Low power mode",
-                    if (lowPower) "On: no blur behind Tessera's bars, simpler transitions"
-                    else "For slow phones and tablets: turns off blur and other costly effects in Tessera. Linux apps aren't changed",
-                    action = { androidx.compose.material3.Switch(checked = lowPower, onCheckedChange = onLowPower) },
-                )
-                customTabs.forEach { tab ->
-                    Row(LauncherIcons.Apps, "Tab: ${tab.name}", "${tab.appIds.size} apps", action = {
-                        IconButton(onClick = { onRemoveTab(tab.name) }) { Icon(Icons.Rounded.Delete, "Remove tab") }
-                    })
-                }
-                Row(Icons.Rounded.Add, "New tab", "Your own group of apps, next to the category tabs", onClick = onAddTab)
-            }
-
-            Group("Agents") {
-                Row(
-                    LauncherIcons.Terminal, "Allow every destructive tool",
-                    if (agentAllowAll) "On: every tool that changes this phone runs without asking"
-                    else "Off: a tool that changes the phone asks before it runs",
-                    action = { androidx.compose.material3.Switch(checked = agentAllowAll, onCheckedChange = onAgentAllowAll) },
-                )
-                Row(
-                    LauncherIcons.Code, "Agent permissions",
-                    "Which tools ask, which are allowed and which are blocked, one by one",
-                    onClick = onAgentPermissions,
-                )
-            }
-
-            Group("Store and installs") {
+            Group("Installs") {
                 Row(LauncherIcons.Store, "Installs", if (activeInstalls == 0) "Nothing installing. Tap for what was installed and removed" else "$activeInstalls installing or waiting", onClick = onOpenQueue)
-                Row(
-                    LauncherIcons.Store, "Debian's app list",
-                    when (catalog) {
-                        is CatalogState.Ready -> "${catalog.apps.size} apps · updated ${DateUtils.getRelativeTimeSpanString(catalog.updated)}"
-                        is CatalogState.Loading -> catalog.step
-                        is CatalogState.Failed -> "Couldn't load: ${catalog.message}"
-                        CatalogState.Empty -> "Not downloaded yet (about 20 MB)"
-                    },
-                    action = { IconButton(onClick = onRefreshCatalog) { Icon(Icons.Rounded.Refresh, "Refresh the list") } },
-                )
                 Row(
                     LauncherIcons.Store, "Faster Flathub installs",
                     if (flathubFsync) "Off: safe and slow, most of all without root"
@@ -361,8 +295,6 @@ fun SettingsScreen(
                     else "Off: Tessera only looks when you tap Updates",
                     action = { androidx.compose.material3.Switch(checked = updates.enabled, onCheckedChange = onUpdateChecks) },
                 )
-                Row(Icons.Rounded.PlayArrow, "Introduction", "The tour from the first run", onClick = onIntro)
-                Row(Icons.Rounded.Info, "About", "Version, creator and licenses", onClick = onAbout)
             }
         }
     }

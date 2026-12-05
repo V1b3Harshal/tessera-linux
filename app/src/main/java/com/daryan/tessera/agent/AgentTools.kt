@@ -20,6 +20,7 @@ import com.daryan.tessera.container.HostProbe
 import com.daryan.tessera.container.PermissionManifest
 import com.daryan.tessera.container.Permissions
 import com.daryan.tessera.container.Privilege
+import com.daryan.tessera.container.WebPorts
 import com.daryan.tessera.ui.labs.DebloatRunner
 import com.daryan.tessera.ui.labs.IntentRunner
 import com.daryan.tessera.ui.labs.Lab
@@ -181,6 +182,115 @@ internal fun registerAgentTools(bridge: AgentBridge) {
             .put("ok", true)
             .put("config", bridge.config())
             .put("skill", bridge.userText("skill.md"))
+    }
+
+    // ---- Tessera's own settings ----------------------------------------------------------
+
+    add(
+        "settings.get",
+        "tessera",
+        "Read Tessera's settings",
+        "Linux appearance (theming, light/dark, imported theme), the terminal's font, theme and size, whether Linux links open on the phone, hardware graphics, the GPU driver, Flathub flushing, and which apps are left unthemed.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        val appearance = container.appearance.global.value
+        val terminal = com.daryan.tessera.TerminalSettings.style.value
+        JSONObject()
+            .put(
+                "appearance",
+                JSONObject()
+                    .put("enabled", appearance.enabled)
+                    .put("colorMode", appearance.colorMode.name.lowercase())
+                    .put("dynamicColor", appearance.dynamicColor)
+                    .put("linuxTheme", appearance.linuxTheme ?: JSONObject.NULL),
+            )
+            .put(
+                "terminal",
+                JSONObject()
+                    .put("font", terminal.font.name.lowercase())
+                    .put("theme", terminal.theme.name.lowercase())
+                    .put("sizeDp", terminal.sizeDp),
+            )
+            .put("androidLinks", container.sessions.androidLinks())
+            .put("gpuEnabled", container.sessions.gpuEnabled())
+            .put("gpuDriver", com.daryan.tessera.container.GpuDriver.selection.name.lowercase())
+            .put("gpuAvailable", com.daryan.tessera.container.GpuDriver.anyNode())
+            .put("flathubFsync", context.getSharedPreferences("launcher", Context.MODE_PRIVATE).getBoolean("flathub_fsync", true))
+            .put("unthemed", JSONArray(container.appearance.unthemed.value.toList()))
+    }
+
+    add(
+        "settings.set",
+        "tessera",
+        "Change Tessera's settings",
+        "Writes only the fields you send. Appearance and terminal changes apply to new windows; androidLinks applies to apps launched from now on; gpuDriver takes effect the next time the GPU is set up.",
+        objectSchema(
+            JSONObject()
+                .put("appearanceEnabled", booleanProperty("Theme Linux apps at all."))
+                .put("colorMode", stringProperty("Light or dark for Linux apps.", listOf("system", "light", "dark")))
+                .put("dynamicColor", booleanProperty("Use the wallpaper's colors (Android 12+)."))
+                .put("linuxTheme", stringProperty("An imported theme's family, or an empty string for the phone's colors."))
+                .put("terminalFont", stringProperty("The terminal's typeface.", listOf("jetbrains", "system")))
+                .put("terminalTheme", stringProperty("The terminal's colours.", com.daryan.tessera.TerminalTheme.entries.map { it.name.lowercase() }))
+                .put("terminalSizeDp", numberProperty("Terminal text size in dp, 9 to 22.", 13.0))
+                .put("androidLinks", booleanProperty("Open web links tapped in Linux on the phone."))
+                .put("gpuEnabled", booleanProperty("Give apps hardware graphics."))
+                .put("gpuDriver", stringProperty("The hardware driver.", listOf("auto", "adreno", "mali")))
+                .put("flathubFsync", booleanProperty("Flush each file during a Flathub install (safe, slow).")),
+        ),
+    ) { args, _ ->
+        val changed = JSONArray()
+        if (args.has("appearanceEnabled") || args.has("colorMode") || args.has("dynamicColor") || args.has("linuxTheme")) {
+            val old = container.appearance.global.value
+            val next = old.copy(
+                enabled = if (args.has("appearanceEnabled")) args.optBoolean("appearanceEnabled") else old.enabled,
+                colorMode = args.optionalString("colorMode")?.let {
+                    com.daryan.tessera.container.ColorMode.entries.firstOrNull { mode -> mode.name.equals(it, true) }
+                        ?: throw IllegalArgumentException("colorMode must be system, light or dark")
+                } ?: old.colorMode,
+                dynamicColor = if (args.has("dynamicColor")) args.optBoolean("dynamicColor") else old.dynamicColor,
+                linuxTheme = if (args.has("linuxTheme")) args.optionalString("linuxTheme")?.takeIf { it.isNotBlank() } else old.linuxTheme,
+            )
+            container.appearance.setGlobal(next)
+            changed.put("appearance")
+        }
+        if (args.has("terminalFont")) {
+            val font = com.daryan.tessera.TerminalFont.entries.firstOrNull { it.name.equals(args.optString("terminalFont"), true) }
+                ?: throw IllegalArgumentException("terminalFont must be jetbrains or system")
+            com.daryan.tessera.TerminalSettings.setFont(context, font)
+            changed.put("terminalFont")
+        }
+        if (args.has("terminalTheme")) {
+            val theme = com.daryan.tessera.TerminalTheme.entries.firstOrNull { it.name.equals(args.optString("terminalTheme"), true) }
+                ?: throw IllegalArgumentException("terminalTheme is not one of ${com.daryan.tessera.TerminalTheme.entries.joinToString()}")
+            com.daryan.tessera.TerminalSettings.setTheme(context, theme)
+            changed.put("terminalTheme")
+        }
+        if (args.has("terminalSizeDp")) {
+            com.daryan.tessera.TerminalSettings.setSize(context, args.optDouble("terminalSizeDp", 13.0).toFloat())
+            changed.put("terminalSizeDp")
+        }
+        if (args.has("androidLinks")) {
+            container.sessions.setAndroidLinks(args.optBoolean("androidLinks"))
+            changed.put("androidLinks")
+        }
+        if (args.has("gpuEnabled")) {
+            container.sessions.setGpuEnabled(args.optBoolean("gpuEnabled"))
+            changed.put("gpuEnabled")
+        }
+        if (args.has("gpuDriver")) {
+            val kind = com.daryan.tessera.container.GpuDriverKind.entries.firstOrNull { it.name.equals(args.optString("gpuDriver"), true) }
+                ?: throw IllegalArgumentException("gpuDriver must be auto, adreno or mali")
+            com.daryan.tessera.container.GpuDriver.select(context, kind)
+            changed.put("gpuDriver")
+        }
+        if (args.has("flathubFsync")) {
+            context.getSharedPreferences("launcher", Context.MODE_PRIVATE).edit()
+                .putBoolean("flathub_fsync", args.optBoolean("flathubFsync")).apply()
+            changed.put("flathubFsync")
+        }
+        JSONObject().put("ok", true).put("changed", changed)
     }
 
     // ---- Linux apps -----------------------------------------------------------------------
@@ -355,7 +465,6 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         val backend = when (mode) {
             BackendMode.PROOT -> container.proot()
             BackendMode.CHROOT -> probe.su?.let { container.chroot(it) }
-            BackendMode.DROIDSPACES -> null
         } ?: throw IllegalStateException(
             "This phone's ${mode.label} backend is not ready; open Tessera and start an app once, then retry",
         )
@@ -416,7 +525,7 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         "display.open",
         "display",
         "Open the visual display",
-        "Shows a Linux display in its own Tessera window: noVNC on this phone's loopback. Keyboard and pointer work there, and the screen stays on. Pass `id` from display.start/status, or `url` for another page; with one display running and neither given, it opens that one.",
+        "Shows a Linux display as a browser tab: noVNC on this phone's loopback. Keyboard and pointer work there, and the screen stays on. Pass `id` from display.start/status, or `url` for another page; with one display running and neither given, it opens that one.",
         objectSchema(
             JSONObject()
                 .put("id", stringProperty("Display id from display.start or display.status."))
@@ -426,7 +535,7 @@ internal fun registerAgentTools(bridge: AgentBridge) {
     ) { args, _ ->
         val url = args.optionalString("url")
             ?: DisplayServer.url(resolveDisplay(args).port)
-        com.daryan.tessera.DisplayViewerActivity.open(context, url, args.optionalString("title"))
+        com.daryan.tessera.browser.WebSurfaceActivity.openDisplay(context, url, args.optionalString("title"))
         JSONObject().put("opened", true).put("url", url)
     }
 
@@ -1009,6 +1118,170 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         JSONObject().put("opened", url)
     }
 
+    add(
+        "ui.state",
+        "ui",
+        "Read the launcher",
+        "What the launcher last showed: its tab, the folder open in Files, and how many files are selected. Only meaningful while Tessera's launcher is in front.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        JSONObject()
+            .put("tab", com.daryan.tessera.ui.UiRequests.visibleTab ?: JSONObject.NULL)
+            .put("filesPath", com.daryan.tessera.ui.UiRequests.filesPath ?: JSONObject.NULL)
+            .put("filesSelection", com.daryan.tessera.ui.UiRequests.filesSelection)
+    }
+
+    add(
+        "ui.tab",
+        "ui",
+        "Open a launcher tab",
+        "Switches Tessera's launcher to Apps, Files, Sessions, Labs or Setup. Applied when the launcher is shown.",
+        objectSchema(
+            JSONObject().put(
+                "tab",
+                stringProperty("The tab.", listOf("apps", "files", "sessions", "labs", "setup")),
+            ),
+            required = listOf("tab"),
+        ),
+    ) { args, _ ->
+        val name = args.requireString("tab").uppercase()
+        val surface = runCatching { com.daryan.tessera.ui.UiRequests.Surface.valueOf(name) }.getOrNull()
+            ?: throw IllegalArgumentException("tab must be apps, files, sessions, labs or setup")
+        com.daryan.tessera.ui.UiRequests.ask(com.daryan.tessera.ui.UiRequests.Request.Tab(surface))
+        JSONObject().put("queued", true).put("tab", surface.name.lowercase())
+    }
+
+    add(
+        "ui.files.open",
+        "ui",
+        "Show a folder in Files",
+        "Switches to the Files tab and opens a folder, Android or Linux, exactly as tapping it would. Omit path to just show the tab.",
+        objectSchema(
+            JSONObject().put("path", stringProperty("Absolute path, e.g. /sdcard/Download or /home/user.")),
+        ),
+    ) { args, _ ->
+        val path = args.optionalString("path")
+        if (path != null) {
+            if (path.isBlank() || !path.startsWith("/")) throw IllegalArgumentException("Path must be absolute")
+            com.daryan.tessera.ui.UiRequests.ask(com.daryan.tessera.ui.UiRequests.Request.OpenFolder(path))
+        } else {
+            com.daryan.tessera.ui.UiRequests.ask(
+                com.daryan.tessera.ui.UiRequests.Request.Tab(com.daryan.tessera.ui.UiRequests.Surface.FILES),
+            )
+        }
+        JSONObject().put("queued", true).put("path", path ?: JSONObject.NULL)
+    }
+
+    add(
+        "ui.settings",
+        "ui",
+        "Open Settings",
+        "Shows or closes Tessera's Settings sheet in the launcher.",
+        objectSchema(
+            JSONObject().put("open", booleanProperty("Open it (default true).", true)),
+        ),
+    ) { args, _ ->
+        val open = args.optBoolean("open", true)
+        com.daryan.tessera.ui.UiRequests.ask(com.daryan.tessera.ui.UiRequests.Request.Settings(open))
+        JSONObject().put("queued", true).put("open", open)
+    }
+
+    add(
+        "ui.menu",
+        "ui",
+        "Open the side menu",
+        "Opens or closes the launcher's navigation drawer: terminal and browser, the MCP switch, privilege, Settings and Setup.",
+        objectSchema(
+            JSONObject().put("open", booleanProperty("Open it (default true).", true)),
+        ),
+    ) { args, _ ->
+        val open = args.optBoolean("open", true)
+        com.daryan.tessera.ui.UiRequests.ask(com.daryan.tessera.ui.UiRequests.Request.Menu(open))
+        JSONObject().put("queued", true).put("open", open)
+    }
+
+    // ---- the launcher's home --------------------------------------------------------------
+
+    add(
+        "home.tabs",
+        "ui",
+        "Read the home layout",
+        "The tabs the user made (name and apps in each), plus the apps pinned to every tab and the ones in Favorites. The built-in tabs are not listed; see apps.list for every app id.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        val store = container.tabStore
+        JSONObject()
+            .put("tabs", JSONArray(store.tabs.value.map { tab ->
+                JSONObject().put("name", tab.name).put("apps", JSONArray(tab.appIds))
+            }))
+            .put("pinned", JSONArray(store.pinned.value))
+            .put("favorites", JSONArray(store.favorites.value))
+    }
+
+    add(
+        "home.tabs.save",
+        "ui",
+        "Save a home tab",
+        "Creates a home tab, or replaces the apps in one with the same name. Names are unique and blank names are ignored. Use apps.list for ids.",
+        objectSchema(
+            JSONObject()
+                .put("name", stringProperty("The tab's name."))
+                .put("apps", arrayProperty("App ids in this tab; an empty list leaves it empty.")),
+            required = listOf("name", "apps"),
+        ),
+    ) { args, _ ->
+        val name = args.requireString("name").trim()
+        if (name.isEmpty()) throw IllegalArgumentException("name is empty")
+        val array = args.optJSONArray("apps") ?: throw IllegalArgumentException("apps must be an array")
+        val ids = (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }
+        container.tabStore.save(name, ids)
+        JSONObject().put("ok", true).put("name", name).put("apps", JSONArray(ids))
+    }
+
+    add(
+        "home.tabs.delete",
+        "ui",
+        "Delete a home tab",
+        "Removes one of the tabs the user made. The apps themselves are untouched.",
+        objectSchema(
+            JSONObject().put("name", stringProperty("The tab name from home.tabs.")),
+            required = listOf("name"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val name = args.requireString("name")
+        container.tabStore.remove(name)
+        JSONObject().put("ok", true).put("name", name)
+    }
+
+    add(
+        "home.pin",
+        "ui",
+        "Pin apps to every tab",
+        "Replaces the pinned app list, so the chosen apps sit at the top of every home tab. An empty list unpins everything.",
+        objectSchema(JSONObject().put("apps", arrayProperty("App ids to pin; empty clears the list."))),
+    ) { args, _ ->
+        val array = args.optJSONArray("apps") ?: throw IllegalArgumentException("apps must be an array")
+        val ids = (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }
+        container.tabStore.setPinned(ids)
+        JSONObject().put("ok", true).put("pinned", JSONArray(ids))
+    }
+
+    add(
+        "home.favorite",
+        "ui",
+        "Choose Favorites",
+        "Replaces the apps in the Favorites tab. An empty list empties it.",
+        objectSchema(JSONObject().put("apps", arrayProperty("App ids to favorite; empty clears the list."))),
+    ) { args, _ ->
+        val array = args.optJSONArray("apps") ?: throw IllegalArgumentException("apps must be an array")
+        val ids = (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }
+        container.tabStore.setFavorites(ids)
+        JSONObject().put("ok", true).put("favorites", JSONArray(ids))
+    }
+
     // ---- permissions and shortcuts --------------------------------------------------------
 
     add(
@@ -1100,8 +1373,20 @@ internal fun registerAgentTools(bridge: AgentBridge) {
                         .put("name", s.name)
                         .put("description", s.description)
                         .put("command", s.command)
+                        .put("kind", s.kind)
+                        .put("target", s.target)
                         .put("window", s.window)
-                        .put("root", s.root),
+                        .put("root", s.root)
+                        .put(
+                            "web",
+                            s.web?.let {
+                                JSONObject()
+                                    .put("port", it.port)
+                                    .put("path", it.path)
+                                    .put("startCommand", it.startCommand)
+                                    .put("auth", it.auth)
+                            } ?: JSONObject.NULL,
+                        ),
                 )
             }
         }
@@ -1116,36 +1401,61 @@ internal fun registerAgentTools(bridge: AgentBridge) {
             JSONObject()
                 .put("id", stringProperty("Shortcut id to change, or the id for a new shortcut. Omit to derive it from the name."))
                 .put("name", stringProperty("Name shown under the icon."))
-                .put("command", stringProperty("Shell command to run, e.g. `bun` or `'/opt/app/run'`."))
+                .put("command", stringProperty("Shell command to run, e.g. `bun` or `'/opt/app/run'`. Required for kind command."))
+                .put("kind", stringProperty("What the tile opens: command, folder, file, url or browser.", listOf("command", "folder", "file", "url", "browser"), default = "command"))
+                .put("target", stringProperty("Folder path, file path or address, for kinds folder, file and url."))
                 .put("window", booleanProperty("Run in a window with a display (a GUI program) instead of a terminal.", false))
                 .put("root", booleanProperty("Run as root inside the container.", false))
                 .put("icon", stringProperty("Icon key.", listOf("terminal", "code", "globe", "monitor", "folder", "spark"), default = "terminal"))
                 .put("packages", stringProperty("JSON array of Debian packages the command needs, e.g. [\"git\"]."))
-                .put("storage", booleanProperty("Mount the phone's shared storage at /home/user/Phone.", false))
+                .put("storage", booleanProperty("Mount the phone's shared storage at /home/user/Phone.", true))
                 .put("startFolder", stringProperty("Guest folder to start in; empty is the home folder."))
-                .put("description", stringProperty("Text shown under the name.")),
-            required = listOf("name", "command"),
+                .put("description", stringProperty("Text shown under the name."))
+                .put("web", stringProperty("JSON object for a command that serves a local UI, e.g. {\"port\":0,\"path\":\"/\"}; its tile then opens that page as a browser tab instead of a terminal.")),
+            required = listOf("name"),
         ),
     ) { args, _ ->
         val id = args.optionalString("id")
         val existing = id?.let { wanted -> container.shortcuts.shortcuts.value.firstOrNull { it.id == wanted } }
         val name = args.optionalString("name") ?: existing?.name ?: throw IllegalArgumentException("name is required")
-        val command = args.optionalString("command") ?: existing?.command ?: throw IllegalArgumentException("command is required")
+        val kind = args.optionalString("kind") ?: existing?.kind ?: Shortcut.KIND_COMMAND
+        val target = args.optionalString("target") ?: existing?.target.orEmpty()
+        val command = when {
+            kind != Shortcut.KIND_COMMAND -> args.optionalString("command") ?: existing?.command.orEmpty()
+            else -> args.optionalString("command") ?: existing?.command ?: throw IllegalArgumentException("command is required")
+        }
+        if (kind in setOf(Shortcut.KIND_FOLDER, Shortcut.KIND_FILE, Shortcut.KIND_URL) && target.isBlank()) {
+            throw IllegalArgumentException("target is required for kind $kind")
+        }
         val packages = args.optString("packages").takeIf { it.isNotBlank() }
             ?.let { text -> JSONArray(text).let { array -> (0 until array.length()).map { array.getString(it) } } }
             ?: existing?.packages ?: emptyList()
+        val web = args.optionalString("web")?.takeIf { it.isNotBlank() }?.let { raw ->
+            val o = JSONObject(raw)
+            com.daryan.tessera.container.WebUi(
+                port = o.optInt("port", 0).coerceIn(0, 65_535),
+                path = o.optString("path", "/").let { if (it.startsWith("/")) it else "/$it" },
+                startCommand = o.optString("startCommand", ""),
+                auth = o.optString("auth", "none"),
+                username = o.optString("username", ""),
+                password = o.optString("password", ""),
+            ).also { it.validate().firstOrNull()?.let { problem -> throw IllegalArgumentException(problem) } }
+        } ?: existing?.web
         val shortcut = Shortcut(
             // An unknown id is the new shortcut's id, so a guess creates instead of failing.
             id = existing?.id ?: id.orEmpty(),
             name = name,
             command = command,
+            kind = kind,
+            target = target,
             window = if (args.has("window")) args.optBoolean("window") else existing?.window ?: false,
             root = if (args.has("root")) args.optBoolean("root") else existing?.root ?: false,
             icon = args.optionalString("icon") ?: existing?.icon ?: "terminal",
             packages = packages,
-            storage = if (args.has("storage")) args.optBoolean("storage") else existing?.storage ?: false,
+            storage = if (args.has("storage")) args.optBoolean("storage") else existing?.storage ?: true,
             startFolder = args.optionalString("startFolder") ?: existing?.startFolder.orEmpty(),
             description = args.optionalString("description") ?: existing?.description.orEmpty(),
+            web = web,
         )
         val saved = if (shortcut.id.isNotEmpty()) shortcut
         else shortcut.copy(id = Shortcut.newId(name, container.shortcuts.shortcuts.value.map { it.id }))
@@ -1187,6 +1497,895 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         val manifest = shortcut.toManifest(container.diagnostics.dir)
         bridge.launch(bridge.applyOverrides(manifest))
     }
+
+    // ---- web UIs --------------------------------------------------------------------------
+
+    /** The tab a tool means: the one it named, or the active one. */
+    suspend fun webSurface(args: JSONObject): com.daryan.tessera.browser.WebBrowser.Surface =
+        com.daryan.tessera.browser.WebBrowser.surface(args.optionalString("tab")?.takeIf { it.isNotBlank() })
+
+    /** Waits for a tab the activity is still creating; a null [id] means it was the first. */
+    suspend fun webOpened(id: String?): com.daryan.tessera.browser.WebBrowser.Surface {
+        if (id != null) return com.daryan.tessera.browser.WebBrowser.awaitSurface(id)
+        val deadline = System.currentTimeMillis() + 6_000
+        while (!com.daryan.tessera.browser.WebBrowser.isOpen() && System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(80)
+        }
+        if (!com.daryan.tessera.browser.WebBrowser.isOpen()) throw IllegalStateException("The browser screen didn't open")
+        return com.daryan.tessera.browser.WebBrowser.surface()
+    }
+
+    fun tabProperty(builder: JSONObject): JSONObject =
+        builder.put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))
+
+    /** X11 keysyms for the names a person would use; a single character is its own keysym. */
+    fun keysym(name: String): Int {
+        val key = name.trim().lowercase()
+        val named = when (key) {
+            "enter", "return" -> 0xFF0D
+            "tab" -> 0xFF09
+            "escape", "esc" -> 0xFF1B
+            "backspace" -> 0xFF08
+            "delete", "del" -> 0xFFFF
+            "space" -> 0x20
+            "left" -> 0xFF51
+            "up" -> 0xFF52
+            "right" -> 0xFF53
+            "down" -> 0xFF54
+            "home" -> 0xFF50
+            "end" -> 0xFF57
+            "pageup", "page_up" -> 0xFF55
+            "pagedown", "page_down" -> 0xFF56
+            "insert" -> 0xFF63
+            else -> null
+        }
+        return named ?: key.singleOrNull()?.code
+            ?: throw IllegalArgumentException("Unknown key '$name'; use a character or one of enter, tab, esc, backspace, delete, space, arrows, home, end, pageup, pagedown")
+    }
+
+    add(
+        "web.list",
+        "web",
+        "List web UIs",
+        "Loopback ports running apps are listening on, with the URL each one's web page is at. Ports are random per run, so ask here instead of assuming one.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        JSONArray().also { out ->
+            container.sessions.sessions.value.filter { it.running && it.app.permissions.network }.forEach { s ->
+                val ports = runCatching { WebPorts.forSession(s.session.id, s.pid, WebPorts.suFor(s.backend)) }.getOrDefault(emptyList())
+                if (ports.isEmpty()) return@forEach
+                val path = s.app.web?.path?.takeIf { it.isNotBlank() } ?: "/"
+                val suffix = if (path.startsWith("/")) path else "/$path"
+                out.put(
+                    JSONObject()
+                        .put("session", s.session.id)
+                        .put("app", s.app.name)
+                        .put("appId", s.app.id)
+                        .put("ports", JSONArray(ports))
+                        .put("urls", JSONArray(ports.map { "http://127.0.0.1:$it$suffix" })),
+                )
+            }
+        }
+    }
+
+    add(
+        "web.tabs",
+        "web",
+        "List open tabs",
+        "The tabs in the browser window: a web UI or a Linux display each, with the id every other web.* tool takes. The active one is what the user sees.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        val tabs = JSONArray()
+        com.daryan.tessera.browser.WebBrowser.all().forEach { surface ->
+            tabs.put(
+                JSONObject()
+                    .put("id", surface.id)
+                    .put("kind", surface.kind)
+                    .put("title", surface.title())
+                    .put("url", com.daryan.tessera.browser.WebBrowser.onView(surface) { it.view.url })
+                    .put("active", surface.id == com.daryan.tessera.browser.WebBrowser.activeId())
+                    .put("zoom", runCatching { surface.zoomNow() }.getOrDefault(1f)),
+            )
+        }
+        JSONObject()
+            .put("active", com.daryan.tessera.browser.WebBrowser.activeId() ?: JSONObject.NULL)
+            .put("tabs", tabs)
+    }
+
+    add(
+        "web.history",
+        "web",
+        "Browser history",
+        "The pages Tessera's browser loaded, newest first, or clears them. The address bar shows the same list while typing.",
+        objectSchema(
+            JSONObject().put("action", stringProperty("list (default) or clear.", listOf("list", "clear"), "list")),
+        ),
+    ) { args, _ ->
+        val action = args.optString("action", "list").lowercase()
+        when (action) {
+            "list" -> JSONObject().put("history", JSONArray(com.daryan.tessera.browser.BrowserHistory.list(context)))
+            "clear" -> {
+                com.daryan.tessera.browser.BrowserHistory.clear(context)
+                JSONObject().put("ok", true).put("history", JSONArray())
+            }
+            else -> throw IllegalArgumentException("action must be list or clear")
+        }
+    }
+
+    add(
+        "web.open",
+        "web",
+        "Open an app's web UI",
+        "Shows a running app's web page in a new tab. Without a port, uses the first loopback port the app is listening on.",
+        objectSchema(
+            JSONObject()
+                .put("id", stringProperty("Session id from sessions.list, or app id. Defaults to the only running app with a web UI."))
+                .put("port", integerProperty("Loopback port, when more than one is listening.", 0)),
+        ),
+    ) { args, _ ->
+        val id = args.optionalString("id")
+        val candidates = container.sessions.sessions.value.filter { it.running && it.app.permissions.network }
+        val session = (id?.let { key -> candidates.firstOrNull { it.session.id == key || it.app.id == key } })
+            ?: candidates.singleOrNull()
+            ?: throw IllegalArgumentException("Name the session or app id; call web.list")
+        val ports = runCatching { WebPorts.forSession(session.session.id, session.pid, WebPorts.suFor(session.backend)) }.getOrDefault(emptyList())
+        val port = args.optInt("port", 0).takeIf { it > 0 }
+            ?: ports.firstOrNull()
+            ?: throw IllegalArgumentException("${session.app.name} isn't listening on a loopback port yet")
+        val path = session.app.web?.path?.takeIf { it.isNotBlank() } ?: "/"
+        val url = "http://127.0.0.1:$port" + if (path.startsWith("/")) path else "/$path"
+        val tab = com.daryan.tessera.browser.WebSurfaceActivity.openWeb(
+            context,
+            url,
+            session.app.name,
+            session.app.web?.username?.takeIf { it.isNotBlank() },
+            session.app.web?.password?.takeIf { it.isNotBlank() },
+        )
+        val surface = webOpened(tab)
+        JSONObject().put("ok", true).put("tab", surface.id).put("url", url)
+    }
+
+    add(
+        "web.new",
+        "web",
+        "Open a tab",
+        "Adds a tab to the browser window and loads a URL in it, or leaves it blank. Use this to keep a harness UI open while another tab drives a different one.",
+        objectSchema(
+            JSONObject()
+                .put("url", stringProperty("Full http(s) URL; omit for a blank tab."))
+                .put("title", stringProperty("Tab title until the page sets one."))
+                .put("wait", booleanProperty("Wait for the page to finish loading (default true).", true)),
+        ),
+    ) { args, _ ->
+        val url = args.optionalString("url")?.takeIf { it.isNotBlank() } ?: "about:blank"
+        val tab = com.daryan.tessera.browser.WebSurfaceActivity.openWeb(
+            context,
+            url,
+            args.optionalString("title") ?: "New tab",
+        )
+        val surface = webOpened(tab)
+        if (url != "about:blank" && args.optBoolean("wait", true)) {
+            com.daryan.tessera.browser.WebBrowser.awaitReady(surface)
+        }
+        browserState(surface.id)
+    }
+
+    add(
+        "web.navigate",
+        "web",
+        "Open a URL in Tessera's browser",
+        "Shows a page in the in-app browser, opening the screen if it isn't up. With id (a session or app id) and an optional port, it builds the app's loopback URL instead. Waits for the page by default.",
+        tabProperty(
+            objectSchema(
+                JSONObject()
+                    .put("url", stringProperty("Full http(s) URL. Omit to use a running app's loopback URL."))
+                    .put("id", stringProperty("Session id from sessions.list, or app id, for a loopback URL."))
+                    .put("port", integerProperty("Loopback port, when more than one is listening.", 0))
+                    .put("newTab", booleanProperty("Open in a new tab instead of the chosen one.", false))
+                    .put("wait", booleanProperty("Wait for the page to finish loading (default true).", true)),
+            ),
+        ),
+    ) { args, _ ->
+        val direct = args.optionalString("url")?.takeIf { it.isNotBlank() }
+        val target = direct ?: run {
+            val id = args.optionalString("id")
+            val candidates = container.sessions.sessions.value.filter { it.running && it.app.permissions.network }
+            val session = (id?.let { key -> candidates.firstOrNull { it.session.id == key || it.app.id == key } })
+                ?: candidates.singleOrNull()
+                ?: throw IllegalArgumentException("Pass a url, or name a running session/app id; call web.list")
+            val ports = runCatching { WebPorts.forSession(session.session.id, session.pid, WebPorts.suFor(session.backend)) }.getOrDefault(emptyList())
+            val port = args.optInt("port", 0).takeIf { it > 0 }
+                ?: ports.firstOrNull()
+                ?: throw IllegalArgumentException("${session.app.name} isn't listening on a loopback port yet")
+            val path = session.app.web?.path?.takeIf { it.isNotBlank() } ?: "/"
+            "http://127.0.0.1:$port" + if (path.startsWith("/")) path else "/$path"
+        }
+        val wait = args.optBoolean("wait", true)
+        val fresh = args.optBoolean("newTab", false) || !com.daryan.tessera.browser.WebBrowser.isOpen()
+        if (fresh) {
+            val tab = com.daryan.tessera.browser.WebSurfaceActivity.openWeb(context, target, "Web")
+            val surface = webOpened(tab)
+            // The new screen already loads this URL; don't load it twice.
+            if (wait) com.daryan.tessera.browser.WebBrowser.awaitReady(surface)
+            return@add browserState(surface.id)
+        }
+        val surface = webSurface(args)
+        val before = com.daryan.tessera.browser.WebBrowser.onView(surface) { s ->
+            if (s.view.url == target) s.view.reload() else s.view.loadUrl(target)
+            s.loads
+        }
+        if (wait) com.daryan.tessera.browser.WebBrowser.awaitLoad(surface, before)
+        browserState(surface.id)
+    }
+
+    add(
+        "web.select",
+        "web",
+        "Switch tab",
+        "Makes a tab the visible one, so the user sees what the agent is driving.",
+        objectSchema(
+            JSONObject().put("tab", stringProperty("Tab id from web.tabs.")),
+            required = listOf("tab"),
+        ),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        surface.activate()
+        com.daryan.tessera.browser.WebBrowser.activate(surface.id)
+        kotlinx.coroutines.delay(80)
+        browserState(surface.id)
+    }
+
+    add(
+        "web.state",
+        "web",
+        "Read the browser",
+        "The tab's URL, title, load state, scroll position, zoom and whether back/forward are possible.",
+        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
+        readOnly = true,
+    ) { args, _ -> browserState(args.optionalString("tab")) }
+
+    add(
+        "web.back",
+        "web",
+        "Go back",
+        "Steps back through the tab's history and waits for the page.",
+        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val before = com.daryan.tessera.browser.WebBrowser.onView(surface) { s ->
+            if (!s.view.canGoBack()) throw IllegalStateException("Already at the first page")
+            s.view.goBack()
+            s.loads
+        }
+        com.daryan.tessera.browser.WebBrowser.awaitLoad(surface, before)
+        browserState(surface.id)
+    }
+
+    add(
+        "web.forward",
+        "web",
+        "Go forward",
+        "Steps forward through the tab's history and waits for the page.",
+        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val before = com.daryan.tessera.browser.WebBrowser.onView(surface) { s ->
+            if (!s.view.canGoForward()) throw IllegalStateException("Already at the last page")
+            s.view.goForward()
+            s.loads
+        }
+        com.daryan.tessera.browser.WebBrowser.awaitLoad(surface, before)
+        browserState(surface.id)
+    }
+
+    add(
+        "web.reload",
+        "web",
+        "Reload the page",
+        "Reloads the tab's page and waits for it.",
+        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val before = com.daryan.tessera.browser.WebBrowser.onView(surface) { s ->
+            s.view.reload()
+            s.loads
+        }
+        com.daryan.tessera.browser.WebBrowser.awaitLoad(surface, before)
+        browserState(surface.id)
+    }
+
+    add(
+        "web.stop",
+        "web",
+        "Stop loading",
+        "Stops the page that is loading.",
+        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        com.daryan.tessera.browser.WebBrowser.onView(surface) { it.view.stopLoading() }
+        browserState(surface.id)
+    }
+
+    add(
+        "web.close",
+        "web",
+        "Close a tab",
+        "Closes a tab, or the browser window when it was the last one. The app whose page it showed keeps running.",
+        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val id = surface.id
+        val remaining = com.daryan.tessera.browser.WebBrowser.all().count { it.id != id }
+        surface.close()
+        if (remaining == 0) {
+            JSONObject().put("closed", id).put("open", false)
+        } else {
+            kotlinx.coroutines.delay(150)
+            browserState()
+        }
+    }
+
+    add(
+        "web.zoom",
+        "web",
+        "Zoom a tab",
+        "Sets a tab's zoom: `fit` returns to fit, `scale` sets the multiplier, `by` multiplies the current one. Displays zoom through noVNC's own scale, so taps still land on the right pixel and one-finger drag pans when zoomed; web pages use the page zoom.",
+        objectSchema(
+            JSONObject()
+                .put("fit", booleanProperty("Reset to fit (1×).", false))
+                .put("scale", numberProperty("Zoom multiplier relative to fit; 1 is fit, 2 is twice as large."))
+                .put("by", numberProperty("Multiply the current zoom, e.g. 1.25 for one step in."))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+        ),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val scale = args.optDouble("scale", Double.NaN).takeIf { !it.isNaN() }?.toFloat()
+        val by = args.optDouble("by", Double.NaN).takeIf { !it.isNaN() }?.toFloat()
+        val fit = args.optBoolean("fit", false)
+        if (scale == null && by == null && !fit) {
+            throw IllegalArgumentException("Pass fit, scale or by")
+        }
+        surface.zoomTo(scale, by, fit)
+        browserState(surface.id)
+    }
+
+    add(
+        "web.text",
+        "web",
+        "Read the page's text",
+        "The visible text of the page, or of the first element matching selector. Useful for reading a harness's dashboard.",
+        objectSchema(
+            JSONObject()
+                .put("selector", stringProperty("CSS selector. Defaults to the whole body."))
+                .put("maxLength", integerProperty("Truncate after this many characters (default 20000).", 20_000))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val selector = args.optionalString("selector")?.takeIf { it.isNotBlank() }
+        val max = args.optInt("maxLength", 20_000).coerceIn(1, 1_000_000)
+        val target = selector?.let { "document.querySelector(${JSONObject.quote(it)})" } ?: "document.body"
+        val js = "(() => { const e = $target; if (!e) return null; return (e.innerText ?? e.textContent ?? '').slice(0, $max); })()"
+        val text = com.daryan.tessera.browser.WebBrowser.eval(js, surface) as? String
+            ?: throw IllegalArgumentException("Nothing matches ${selector ?: "the page"}")
+        JSONObject().put("tab", surface.id).put("selector", selector ?: "body").put("text", text)
+    }
+
+    add(
+        "web.html",
+        "web",
+        "Read the page's HTML",
+        "The HTML of the page, or of the first element matching selector.",
+        objectSchema(
+            JSONObject()
+                .put("selector", stringProperty("CSS selector. Defaults to the whole document."))
+                .put("maxLength", integerProperty("Truncate after this many characters (default 200000).", 200_000))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val selector = args.optionalString("selector")?.takeIf { it.isNotBlank() }
+        val max = args.optInt("maxLength", 200_000).coerceIn(1, 2_000_000)
+        val target = selector?.let { "document.querySelector(${JSONObject.quote(it)})" } ?: "document.documentElement"
+        val js = "(() => { const e = $target; if (!e) return null; return (e.outerHTML ?? '').slice(0, $max); })()"
+        val html = com.daryan.tessera.browser.WebBrowser.eval(js, surface) as? String
+            ?: throw IllegalArgumentException("Nothing matches ${selector ?: "the page"}")
+        JSONObject().put("tab", surface.id).put("selector", selector ?: "document").put("html", html)
+    }
+
+    add(
+        "web.click",
+        "web",
+        "Click an element",
+        "Clicks the first element matching a CSS selector, scrolling it into view first.",
+        objectSchema(
+            JSONObject()
+                .put("selector", stringProperty("CSS selector, e.g. `button[type=submit]`."))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+            required = listOf("selector"),
+        ),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val selector = args.requireString("selector")
+        val js = """
+            (() => {
+              const e = document.querySelector(${JSONObject.quote(selector)});
+              if (!e) return false;
+              e.scrollIntoView({block: 'center', inline: 'center'});
+              e.click();
+              return true;
+            })()
+        """.trimIndent()
+        if (com.daryan.tessera.browser.WebBrowser.eval(js, surface) != true) {
+            throw IllegalArgumentException("Nothing matches $selector")
+        }
+        JSONObject().put("tab", surface.id).put("clicked", selector)
+    }
+
+    add(
+        "web.tap",
+        "web",
+        "Tap like a finger",
+        "Taps at view pixels (the same space as web.screenshot), or at the centre of a selector. A tap on a display clicks that point in Linux and raises the keyboard; holdMs makes it a long-press. Unlike web.click this goes through the real touch pipeline, so canvas UIs (noVNC) and gesture handlers see a human tap.",
+        objectSchema(
+            JSONObject()
+                .put("x", numberProperty("View X in pixels, with y."))
+                .put("y", numberProperty("View Y in pixels, with x."))
+                .put("selector", stringProperty("Tap an element's centre instead of x/y."))
+                .put("holdMs", integerProperty("Hold this long for a long-press (default 40).", 40))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+        ),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val x: Float
+        val y: Float
+        val selector = args.optionalString("selector")?.takeIf { it.isNotBlank() }
+        if (selector != null) {
+            val rect = com.daryan.tessera.browser.WebBrowser.eval(
+                """(() => { const e = document.querySelector(${JSONObject.quote(selector)}); if (!e) return null;
+                   const r = e.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()""",
+                surface,
+            ) as? JSONObject ?: throw IllegalArgumentException("Nothing matches $selector")
+            x = rect.optDouble("x").toFloat()
+            y = rect.optDouble("y").toFloat()
+        } else {
+            if (!args.has("x") || !args.has("y")) throw IllegalArgumentException("Pass x and y, or a selector")
+            x = args.optDouble("x", 0.0).toFloat()
+            y = args.optDouble("y", 0.0).toFloat()
+        }
+        val hold = args.optInt("holdMs", 40).coerceIn(0, 5_000).toLong()
+        com.daryan.tessera.browser.WebBrowser.tap(surface, x, y, hold)
+        JSONObject().put("tab", surface.id).put("x", x).put("y", y).put("heldMs", hold)
+    }
+
+    add(
+        "web.swipe",
+        "web",
+        "Swipe like a finger",
+        "Drags one finger between two view points. A page scrolls or drags; a display pans when zoomed and sends the drag to Linux otherwise. Use it for pull-to-refresh, sliders and canvas gestures that the selector tools cannot reach.",
+        objectSchema(
+            JSONObject()
+                .put("from_x", numberProperty("Start X in view pixels."))
+                .put("from_y", numberProperty("Start Y in view pixels."))
+                .put("to_x", numberProperty("End X in view pixels."))
+                .put("to_y", numberProperty("End Y in view pixels."))
+                .put("durationMs", integerProperty("How long the gesture takes (default 240).", 240))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+            required = listOf("from_x", "from_y", "to_x", "to_y"),
+        ),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val duration = args.optInt("durationMs", 240).coerceIn(1, 10_000).toLong()
+        com.daryan.tessera.browser.WebBrowser.swipe(
+            surface,
+            args.optDouble("from_x", 0.0).toFloat(),
+            args.optDouble("from_y", 0.0).toFloat(),
+            args.optDouble("to_x", 0.0).toFloat(),
+            args.optDouble("to_y", 0.0).toFloat(),
+            duration,
+        )
+        JSONObject().put("tab", surface.id).put("swiped", true).put("durationMs", duration)
+    }
+
+    add(
+        "web.type",
+        "web",
+        "Type like a keyboard",
+        "Types text into a selector, or into whatever is focused. On a display it sends X11 keysyms through noVNC, so a Linux app receives it exactly as from a keyboard. On a web page it focuses the element, inserts the text and fires input/change; submit presses Enter or submits the form.",
+        objectSchema(
+            JSONObject()
+                .put("selector", stringProperty("CSS selector of the input, textarea or contenteditable. Defaults to the focused element."))
+                .put("text", stringProperty("What to type."))
+                .put("submit", booleanProperty("Press Enter, or submit the form (default false).", false))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+            required = listOf("text"),
+        ),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val text = args.requireString("text")
+        val submit = args.optBoolean("submit", false)
+        if (surface.kind == "display") {
+            val typed = com.daryan.tessera.browser.WebBrowser.eval(
+                "(() => { const i = window.__tesseraInput; return i ? i.type(${JSONObject.quote(text)}) : 0; })()",
+                surface,
+            ) as? Number ?: 0
+            if (typed.toInt() != text.length) throw IllegalStateException("The display isn't ready for input yet")
+            if (submit) com.daryan.tessera.browser.WebBrowser.eval("window.__tesseraInput&&__tesseraInput.press(65293)", surface)
+            return@add JSONObject()
+                .put("tab", surface.id)
+                .put("typed", text.length)
+                .put("submitted", submit)
+        }
+        val selector = args.optionalString("selector")?.takeIf { it.isNotBlank() }
+        val target = selector?.let { "document.querySelector(${JSONObject.quote(it)})" } ?: "document.activeElement"
+        val js = """
+            (() => {
+              const e = $target;
+              if (!e || e === document.body || e === document.documentElement) return "missing";
+              e.focus();
+              const text = ${JSONObject.quote(text)};
+              if (e.isContentEditable) {
+                document.execCommand('insertText', false, text);
+                if (e.textContent !== text && !e.textContent?.includes(text)) e.textContent = text;
+              } else if (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement) {
+                const proto = e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                if (setter) setter.call(e, text); else e.value = text;
+              } else {
+                return "missing";
+              }
+              e.dispatchEvent(new Event('input', {bubbles: true}));
+              e.dispatchEvent(new Event('change', {bubbles: true}));
+              if ($submit) {
+                if (e.form && e.form.requestSubmit) e.form.requestSubmit();
+                else e.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+              }
+              return "typed";
+            })()
+        """.trimIndent()
+        if (com.daryan.tessera.browser.WebBrowser.eval(js, surface) != "typed") {
+            throw IllegalArgumentException(
+                if (selector != null) "Nothing matches $selector" else "Nothing is focused; pass a selector",
+            )
+        }
+        JSONObject().put("tab", surface.id).put("typed", selector ?: "focused").put("length", text.length).put("submitted", submit)
+    }
+
+    add(
+        "web.key",
+        "web",
+        "Press a key",
+        "Presses one key, as a keyboard would: a character, or enter/tab/esc/backspace/delete/space/arrows/home/end/pageup/pagedown. On a display it goes through noVNC to Linux; on a web page it reaches the focused element and types printable characters.",
+        objectSchema(
+            JSONObject()
+                .put("key", stringProperty("Key name or a single character, e.g. enter, tab, esc, a, /."))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+            required = listOf("key"),
+        ),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val name = args.requireString("key")
+        val code = keysym(name)
+        if (surface.kind == "display") {
+            val sent = com.daryan.tessera.browser.WebBrowser.eval(
+                "window.__tesseraInput&&__tesseraInput.press($code)||0",
+                surface,
+            ) as? Number ?: 0
+            if (sent.toInt() != 1) throw IllegalStateException("The display isn't ready for input yet")
+            return@add JSONObject().put("tab", surface.id).put("key", name).put("keysym", code)
+        }
+        val webKey = when (name.trim().lowercase()) {
+            "enter", "return" -> "Enter"
+            "tab" -> "Tab"
+            "escape", "esc" -> "Escape"
+            "backspace" -> "Backspace"
+            "delete", "del" -> "Delete"
+            "space" -> " "
+            "left" -> "ArrowLeft"
+            "up" -> "ArrowUp"
+            "right" -> "ArrowRight"
+            "down" -> "ArrowDown"
+            "home" -> "Home"
+            "end" -> "End"
+            "pageup", "page_up" -> "PageUp"
+            "pagedown", "page_down" -> "PageDown"
+            else -> name
+        }
+        val js = """
+            (() => {
+              const e = document.activeElement || document.body;
+              const key = ${JSONObject.quote(webKey)};
+              e.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
+              if (key.length === 1 && (e.isContentEditable || e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement)) {
+                document.execCommand('insertText', false, key);
+                e.dispatchEvent(new Event('input', {bubbles: true}));
+              }
+              e.dispatchEvent(new KeyboardEvent('keyup', {key, bubbles: true, cancelable: true}));
+              return true;
+            })()
+        """.trimIndent()
+        com.daryan.tessera.browser.WebBrowser.eval(js, surface)
+        JSONObject().put("tab", surface.id).put("key", webKey)
+    }
+
+    add(
+        "web.eval",
+        "web",
+        "Run JavaScript in the page",
+        "Evaluates JavaScript in the open page and returns its value. The escape hatch for anything the other web.* tools don't cover.",
+        objectSchema(
+            JSONObject()
+                .put("script", stringProperty("JavaScript expression or IIFE."))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+            required = listOf("script"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val value = com.daryan.tessera.browser.WebBrowser.eval(args.requireString("script"), surface)
+        JSONObject().put("tab", surface.id).put("result", value ?: JSONObject.NULL)
+    }
+
+    add(
+        "web.wait",
+        "web",
+        "Wait for an element",
+        "Waits until a CSS selector appears (or disappears, with gone=true), then returns. Fails after the timeout.",
+        objectSchema(
+            JSONObject()
+                .put("selector", stringProperty("CSS selector."))
+                .put("gone", booleanProperty("Wait for it to disappear instead.", false))
+                .put("timeoutMs", integerProperty("Give up after this long (default 10000).", 10_000))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+            required = listOf("selector"),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val selector = args.requireString("selector")
+        val gone = args.optBoolean("gone", false)
+        val timeout = args.optLong("timeoutMs", 10_000).coerceIn(100, 120_000)
+        val quoted = JSONObject.quote(selector)
+        val start = System.currentTimeMillis()
+        val deadline = start + timeout
+        while (System.currentTimeMillis() < deadline) {
+            val found = com.daryan.tessera.browser.WebBrowser.eval("!!document.querySelector($quoted)", surface) == true
+            if (found != gone) return@add JSONObject()
+                .put("tab", surface.id)
+                .put("selector", selector)
+                .put("gone", gone)
+                .put("waitedMs", System.currentTimeMillis() - start)
+            kotlinx.coroutines.delay(100)
+        }
+        throw IllegalStateException(
+            if (gone) "$selector is still there after ${timeout}ms" else "Nothing matching $selector after ${timeout}ms",
+        )
+    }
+
+    add(
+        "web.scroll",
+        "web",
+        "Scroll the page",
+        "Scrolls the page to a position, or by a delta with by=true.",
+        objectSchema(
+            JSONObject()
+                .put("x", integerProperty("Horizontal position or delta.", 0))
+                .put("y", integerProperty("Vertical position or delta.", 0))
+                .put("by", booleanProperty("Scroll by this much instead of to it.", false))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+        ),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val x = args.optInt("x", 0)
+        val y = args.optInt("y", 0)
+        val by = args.optBoolean("by", false)
+        val js = if (by) "window.scrollBy($x, $y); true" else "window.scrollTo($x, $y); true"
+        com.daryan.tessera.browser.WebBrowser.eval(js, surface)
+        browserState(surface.id)
+    }
+
+    add(
+        "web.cookies",
+        "web",
+        "Read or set cookies",
+        "Reads the browser's cookies for a URL, or sets one when `set` is passed. Harness dashboards often keep their login in a cookie.",
+        objectSchema(
+            JSONObject()
+                .put("url", stringProperty("Page URL; defaults to the open page."))
+                .put("set", stringProperty("A `name=value` cookie to set, instead of reading."))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+        ),
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val url = args.optionalString("url")?.takeIf { it.isNotBlank() }
+            ?: com.daryan.tessera.browser.WebBrowser.onView(surface) { it.view.url }
+        val set = args.optionalString("set")
+        if (set != null) {
+            android.webkit.CookieManager.getInstance().setCookie(url, set)
+            android.webkit.CookieManager.getInstance().flush()
+            JSONObject().put("url", url).put("set", true)
+        } else {
+            JSONObject().put("url", url).put("cookies", android.webkit.CookieManager.getInstance().getCookie(url) ?: "")
+        }
+    }
+
+    add(
+        "web.console",
+        "web",
+        "Read the page's console",
+        "Messages the page logged (console.log and friends), newest last. Set clear=true to empty the buffer after reading.",
+        objectSchema(
+            JSONObject()
+                .put("clear", booleanProperty("Empty the buffer after reading.", false))
+                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
+        ),
+        readOnly = true,
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val lines = surface.consoleLines()
+        if (args.optBoolean("clear", false)) surface.clearConsole()
+        JSONObject().put("tab", surface.id).put("count", lines.size).put("lines", JSONArray(lines))
+    }
+
+    add(
+        "web.screenshot",
+        "web",
+        "Screenshot the browser",
+        "Saves a PNG of the visible page into Tessera's diagnostics folder and returns its path, so the agent can look at the UI it is driving.",
+        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
+        readOnly = true,
+    ) { args, _ ->
+        val surface = webSurface(args)
+        val bitmap = com.daryan.tessera.browser.WebBrowser.screenshot(surface)
+        val file = java.io.File(bridge.container.diagnostics.dir, "web-${System.currentTimeMillis()}.png")
+        withContext(Dispatchers.IO) {
+            file.parentFile?.mkdirs()
+            file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        val width = bitmap.width
+        val height = bitmap.height
+        bitmap.recycle()
+        JSONObject()
+            .put("tab", surface.id)
+            .put("path", file.path)
+            .put("width", width)
+            .put("height", height)
+            .put("bytes", file.length())
+    }
+
+    // ---- other Android devices ------------------------------------------------------------
+
+    add(
+        "devices.list",
+        "devices",
+        "List remote devices",
+        "Other Android devices this phone can drive with the guest's adb: saved ones, plus what adb reports connected now. Pair a wireless device once with devices.pair; its key stays in Linux.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        val connected = container.remoteDevices.connected()
+        val state = container.remoteDevices.state.value
+        JSONObject()
+            .put("ok", connected.ok)
+            .put(
+                "devices",
+                JSONArray().also { out ->
+                    state.devices.forEach { d ->
+                        out.put(
+                            JSONObject()
+                                .put("serial", d.serial)
+                                .put("name", d.name)
+                                .put("address", d.address)
+                                .put("transport", d.transport)
+                                .put("lastSeen", d.lastSeen),
+                        )
+                    }
+                },
+            )
+            .put("default", state.default ?: JSONObject.NULL)
+            .put("adb", connected.text)
+    }
+
+    add(
+        "devices.pair",
+        "devices",
+        "Pair a wireless device",
+        "Pairs with Android's Wireless debugging using the code the other phone shows, then connects. The pairing port and the connect port are different: pass both when you have them.",
+        objectSchema(
+            JSONObject()
+                .put("host", stringProperty("The other phone's IP address."))
+                .put("pairingPort", integerProperty("Port under 'Pair device with pairing code'."))
+                .put("code", stringProperty("The six-digit pairing code."))
+                .put("connectPort", integerProperty("Port under 'Wireless debugging', when it differs from the pairing port.", 0)),
+            required = listOf("host", "pairingPort", "code"),
+        ),
+    ) { args, _ ->
+        val host = args.requireString("host")
+        val pairingPort = args.optInt("pairingPort", 0)
+        if (pairingPort !in 1..65535) throw IllegalArgumentException("pairingPort is required")
+        val code = args.requireString("code")
+        val connectPort = args.optInt("connectPort", 0)
+        val result = container.remoteDevices.pair(host, pairingPort, code, connectPort)
+        JSONObject().put("ok", result.ok).put("output", result.text)
+    }
+
+    add(
+        "devices.connect",
+        "devices",
+        "Connect to a device",
+        "Connects to a wireless device that was already paired, or reconnects one Tessera knows.",
+        objectSchema(
+            JSONObject()
+                .put("serial", stringProperty("Saved serial, host:port, or the device's IP."))
+                .put("port", integerProperty("Port, when only the IP was given.", 0)),
+            required = listOf("serial"),
+        ),
+    ) { args, _ ->
+        val serial = args.requireString("serial")
+        val port = args.optInt("port", 0)
+        val (host, resolved) = if (port > 0 && ':' !in serial) serial to port
+        else serial.substringBefore(':') to (serial.substringAfter(':', "").toIntOrNull() ?: 5555)
+        val result = container.remoteDevices.connect(host, resolved)
+        JSONObject().put("ok", result.ok).put("output", result.text)
+    }
+
+    add(
+        "devices.disconnect",
+        "devices",
+        "Disconnect a device",
+        "Ends adb's connection to a wireless device. The pairing stays, so devices.connect brings it back.",
+        objectSchema(
+            JSONObject().put("serial", stringProperty("Serial or host:port from devices.list.")),
+            required = listOf("serial"),
+        ),
+    ) { args, _ ->
+        val result = container.remoteDevices.disconnect(args.requireString("serial"))
+        JSONObject().put("ok", result.ok).put("output", result.text)
+    }
+
+    add(
+        "devices.default",
+        "devices",
+        "Choose the default device",
+        "Sets which device devices.adb uses when it doesn't name one.",
+        objectSchema(
+            JSONObject().put("serial", stringProperty("Serial from devices.list; blank clears it.")),
+        ),
+    ) { args, _ ->
+        val serial = args.optionalString("serial")
+        if (serial != null && container.remoteDevices.state.value.devices.none { it.serial == serial }) {
+            throw IllegalArgumentException("Unknown device '$serial'; call devices.list")
+        }
+        container.remoteDevices.setDefault(serial)
+        JSONObject().put("ok", true).put("default", serial ?: JSONObject.NULL)
+    }
+
+    add(
+        "devices.adb",
+        "devices",
+        "Run adb on a device",
+        "Runs any adb command against a remote device, e.g. [\"shell\", \"pm\", \"list\", \"packages\"]. This is as powerful as a USB cable: installing, uninstalling, reading data.",
+        objectSchema(
+            JSONObject()
+                .put("serial", stringProperty("Device serial from devices.list; defaults to the default or only device."))
+                .put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string"))
+                    .put("description", "adb arguments, without the adb binary or -s.")),
+            required = listOf("args"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val array = args.optJSONArray("args") ?: throw IllegalArgumentException("args must be an array")
+        val argv = (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }
+        if (argv.isEmpty()) throw IllegalArgumentException("args is empty")
+        val serial = args.optionalString("serial") ?: container.remoteDevices.serial()
+        val full = if (serial != null) listOf("-s", serial) + argv else argv
+        val result = container.remoteDevices.adb(full)
+        JSONObject().put("ok", result.ok).put("output", result.text)
+    }
 }
 
 private fun shortcutJson(s: Shortcut): JSONObject = JSONObject()
@@ -1194,12 +2393,20 @@ private fun shortcutJson(s: Shortcut): JSONObject = JSONObject()
     .put("name", s.name)
     .put("description", s.description)
     .put("command", s.command)
+    .put("kind", s.kind)
+    .put("target", s.target)
     .put("window", s.window)
     .put("root", s.root)
     .put("icon", s.icon)
     .put("packages", JSONArray(s.packages))
     .put("storage", s.storage)
     .put("startFolder", s.startFolder)
+    .put(
+        "web",
+        s.web?.let {
+            JSONObject().put("port", it.port).put("path", it.path).put("startCommand", it.startCommand).put("auth", it.auth)
+        } ?: JSONObject.NULL,
+    )
 
 private fun permissionsJson(p: Permissions): JSONObject = JSONObject()
     .put("network", p.network)
@@ -1223,6 +2430,27 @@ private fun permissionsJson(p: Permissions): JSONObject = JSONObject()
 private fun settingNamespace(value: String): String =
     value.takeIf { it in setOf("system", "secure", "global") }
         ?: throw IllegalArgumentException("namespace must be system, secure or global")
+
+/** The in-app browser's state, in the shape every web.* tool returns. */
+private suspend fun browserState(tab: String? = null): JSONObject {
+    val surface = com.daryan.tessera.browser.WebBrowser.surface(tab?.takeIf { it.isNotBlank() })
+    val page = com.daryan.tessera.browser.WebBrowser.state(surface)
+    val nav = com.daryan.tessera.browser.WebBrowser.onView(surface) { it.view.canGoBack() to it.view.canGoForward() }
+    return JSONObject()
+        .put("open", true)
+        .put("tab", surface.id)
+        .put("kind", surface.kind)
+        .put("zoom", page["zoom"] ?: 1f)
+        .put("url", page["url"] ?: JSONObject.NULL)
+        .put("title", page["title"] ?: surface.title())
+        .put("ready", page["ready"] ?: JSONObject.NULL)
+        .put("canGoBack", nav.first)
+        .put("canGoForward", nav.second)
+        .put("scrollX", page["scrollX"] ?: 0)
+        .put("scrollY", page["scrollY"] ?: 0)
+        .put("width", page["width"] ?: 0)
+        .put("height", page["height"] ?: 0)
+}
 
 /** Resolves [path] and refuses anything outside the folders agents may touch. */
 private fun allowedFile(bridge: AgentBridge, path: String): File {

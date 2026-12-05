@@ -56,6 +56,8 @@ data class ReadinessInput(
     val toolCount: Int,
     /** Whether the app may read /sdcard, which the agent `files.*` tools use; null = not checked. */
     val storageAccess: Boolean? = null,
+    /** How many launcher apps see the whole of Android's shared storage inside Linux. */
+    val phoneStorageApps: Int = 0,
     val network: Boolean?,
     val snapshotError: String?,
     val agents: List<AgentSummary>,
@@ -190,6 +192,22 @@ object Readiness {
                     if (input.linuxInstalled) "Bash is part of the Linux system."
                     else "Install Linux in Setup before opening a terminal.",
                 ),
+            )
+            add(
+                when {
+                    input.phoneStorageApps > 0 -> ReadinessCheck(
+                        "phone-storage", "Phone storage in Linux", CheckState.OK,
+                        "${input.phoneStorageApps} app${if (input.phoneStorageApps == 1) "" else "s"} see the phone's files at /home/user/Phone.",
+                    )
+                    input.storageAccess == false -> ReadinessCheck(
+                        "phone-storage", "Phone storage in Linux", CheckState.WARN,
+                        "No app shares phone storage yet, and Tessera can't read /sdcard. Grant storage access first.",
+                    )
+                    else -> ReadinessCheck(
+                        "phone-storage", "Phone storage in Linux", CheckState.WARN,
+                        "No app shares phone storage, so agents like Hermes can't open photos by path. Share it in Setup.",
+                    )
+                },
             )
             add(
                 when (input.storageAccess) {

@@ -31,6 +31,7 @@ internal object AgentPrompts {
             Set up $harness against this phone, using Tessera's own tools instead of guessing paths.
 
             1. Call tessera.doctor. If any check fails, call tessera.repair (packages=true when xdotool is missing, system=true only if the user agrees to change Android settings), then tessera.doctor again.
+               If the harness still lists old Tessera tools, call tessera.update_mcp: it refreshes the shim, skill and harness entries from this build without internet.
             2. In $harness, add a local stdio MCP server named tessera whose command is /run/tessera/tessera-mcp. Do not edit a config file by hand if the harness has a command for it (opencode mcp add, for example).
             3. Restart or reload $harness, then list its MCP servers. tessera must be connected, and its tools must include tessera.info, display.start and tessera.doctor.
             4. Call tessera.info and tessera.capabilities, and report the revision and tool count.
@@ -67,6 +68,21 @@ internal object AgentPrompts {
             3. Call tessera.repair. Add packages=true to install missing guest packages. Add system=true only with the user's agreement, because it changes an Android setting.
             4. Call tessera.doctor again. A repair is done only when the failed checks are ok.
             5. If something still fails, report the check id, the detail, and the exact command from its fix field. Do not reinstall Linux: a reinstall does not change the bridge, the namespaces or the ports.
+            """.trimIndent()
+        },
+        Prompt(
+            "browse-this-phone",
+            "Browse and drive a page",
+            "Open a web app or a Linux display as a tab, read it, and touch it like a person would.",
+        ) { args ->
+            """
+            Drive a browser tab on this phone through Tessera's unified browser.
+
+            1. tessera.info, then web.tabs to see what is open; web.open opens a URL from a shortcut or the address bar, web.new adds another tab.
+            2. Use web.state and web.text first: they are cheap and say what the page is. web.html when you need structure, web.screenshot when layout matters.
+            3. Act with web.tap (x/y in page coordinates), web.type, web.key, web.scroll and web.swipe; web.click by selector when the page has stable markup. Displays (noVNC) take the same tap/swipe/type calls.
+            4. web.wait after an action that loads, then read again instead of assuming it worked. Keep the tab id from web.tabs for every call; web.select raises one.
+            5. web.close when finished; closing the last tab ends the browser. A Linux display tab can close while its server keeps running.
             """.trimIndent()
         },
         Prompt(

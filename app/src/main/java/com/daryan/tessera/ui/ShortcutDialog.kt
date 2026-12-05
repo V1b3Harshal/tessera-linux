@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.daryan.tessera.Shortcut
+import com.daryan.tessera.container.WebUi
 import com.daryan.tessera.files.FileBrowser
 import com.daryan.tessera.files.Program
 import com.daryan.tessera.files.shellQuote
@@ -65,16 +66,23 @@ fun ShortcutDialog(
     loadPrograms: suspend () -> List<Program> = { emptyList() },
 ) {
     var name by remember { mutableStateOf(shortcut.name) }
+    var kind by remember { mutableStateOf(shortcut.kind) }
+    var target by remember { mutableStateOf(shortcut.target) }
     var command by remember { mutableStateOf(shortcut.command) }
     var packages by remember { mutableStateOf(shortcut.packages.joinToString(" ")) }
     var startFolder by remember { mutableStateOf(shortcut.startFolder) }
     var window by remember { mutableStateOf(shortcut.window) }
     var root by remember { mutableStateOf(shortcut.root) }
     var storage by remember { mutableStateOf(shortcut.storage) }
+    var webEnabled by remember { mutableStateOf(shortcut.web != null) }
+    var webPort by remember { mutableStateOf(shortcut.web?.port?.takeIf { it > 0 }?.toString().orEmpty()) }
+    var webPath by remember { mutableStateOf(shortcut.web?.path ?: "/") }
+    var webStart by remember { mutableStateOf(shortcut.web?.startCommand.orEmpty()) }
     var icon by remember { mutableStateOf(shortcut.icon) }
     val scope = rememberCoroutineScope()
     // A folder picker over both worlds: the phone's storage and Debian's own folders.
     var picking by remember { mutableStateOf(false) }
+    var pickingTarget by remember { mutableStateOf(false) }
     // The PATH picker: programs installed by npm, bun, curl, brew, pnpm or anything else.
     var pickingProgram by remember { mutableStateOf(false) }
     var programs by remember { mutableStateOf<List<Program>?>(null) }
@@ -103,7 +111,21 @@ fun ShortcutDialog(
             onDismiss = { picking = false },
         )
     }
-    if (!picking && !pickingProgram) AlertDialog(
+    if (pickingTarget) {
+        FolderPickerDialog(
+            browser = browser,
+            start = target.ifBlank { Shortcut.PHONE_DIR },
+            title = if (kind == Shortcut.KIND_FILE) "Choose a file" else "Choose a folder",
+            pickFile = kind == Shortcut.KIND_FILE,
+            onPick = { path ->
+                target = path
+                if (name.isBlank()) name = path.substringAfterLast('/')
+                pickingTarget = false
+            },
+            onDismiss = { pickingTarget = false },
+        )
+    }
+    if (!picking && !pickingProgram && !pickingTarget) AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (shortcut.id.isEmpty()) "New shortcut" else "Edit shortcut") },
         text = {
@@ -116,55 +138,101 @@ fun ShortcutDialog(
                     )
                 }
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
-                    command, { command = it },
-                    label = { Text("Command") },
-                    placeholder = { Text("htop") },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
-                )
-                Text(
-                    "Runs in bash as a login shell. Several lines are fine.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                TextButton(
-                    onClick = {
-                        pickingProgram = true
-                        if (programs == null) scope.launch {
-                            programError = null
-                            programs = runCatching { loadPrograms() }
-                                .onFailure { programError = it.message ?: "Couldn't read Linux's PATH" }
-                                .getOrDefault(emptyList())
-                        }
-                    },
-                    enabled = true,
-                ) { Text("Choose an installed program") }
-                OutlinedTextField(
-                    packages, { packages = it },
-                    label = { Text("Packages (optional)") },
-                    placeholder = { Text("python3 git ffmpeg") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    supportingText = { Text("Debian packages it needs. Offered for install before the first run") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text("Type", style = MaterialTheme.typography.labelLarge)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(false to "Terminal", true to "Window").forEachIndexed { i, (value, label) ->
-                        SegmentedButton(
-                            selected = window == value,
-                            onClick = { window = value },
-                            shape = SegmentedButtonDefaults.itemShape(i, 2),
-                        ) { Text(label) }
+                Text("This tile opens", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        Shortcut.KIND_COMMAND to "Command or script",
+                        Shortcut.KIND_FOLDER to "Folder",
+                        Shortcut.KIND_FILE to "File",
+                        Shortcut.KIND_URL to "Web page",
+                        Shortcut.KIND_BROWSER to "Browser",
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = kind == key,
+                            onClick = {
+                                kind = key
+                                if (icon == Shortcut.iconFor(shortcut.kind)) icon = Shortcut.iconFor(key)
+                            },
+                            label = { Text(label) },
+                        )
                     }
                 }
-                Text(
-                    if (window) "Opens in a window with a display and sound, for graphical programs."
-                    else "Opens in a terminal, for command-line programs.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                when (kind) {
+                    Shortcut.KIND_BROWSER -> Text(
+                        "Opens a blank tab in the browser, ready for an address.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Shortcut.KIND_URL -> OutlinedTextField(
+                        target, { target = it },
+                        label = { Text("Address") },
+                        placeholder = { Text("http://127.0.0.1:8080") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Shortcut.KIND_FOLDER, Shortcut.KIND_FILE -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            target.ifBlank { if (kind == Shortcut.KIND_FILE) "No file chosen" else "Home" },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { pickingTarget = true }) { Text("Choose") }
+                    }
+                    else -> {
+                        OutlinedTextField(
+                            command, { command = it },
+                            label = { Text("Command") },
+                            placeholder = { Text("htop") },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+                        )
+                        Text(
+                            "Runs in bash as a login shell. Several lines are fine.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = {
+                                pickingProgram = true
+                                if (programs == null) scope.launch {
+                                    programError = null
+                                    programs = runCatching { loadPrograms() }
+                                        .onFailure { programError = it.message ?: "Couldn't read Linux's PATH" }
+                                        .getOrDefault(emptyList())
+                                }
+                            },
+                            enabled = true,
+                        ) { Text("Choose an installed program") }
+                        OutlinedTextField(
+                            packages, { packages = it },
+                            label = { Text("Packages (optional)") },
+                            placeholder = { Text("python3 git ffmpeg") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            supportingText = { Text("Debian packages it needs. Offered for install before the first run") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text("Run in", style = MaterialTheme.typography.labelLarge)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            listOf(false to "Terminal", true to "Window").forEachIndexed { i, (value, label) ->
+                                SegmentedButton(
+                                    selected = window == value,
+                                    onClick = { window = value },
+                                    shape = SegmentedButtonDefaults.itemShape(i, 2),
+                                ) { Text(label) }
+                            }
+                        }
+                        Text(
+                            if (window) "Opens in a window with a display and sound, for graphical programs."
+                            else "Opens in a terminal, for command-line programs.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 Text("Icon", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ICON_CHOICES.forEach { (key, label) ->
@@ -176,8 +244,8 @@ fun ShortcutDialog(
                         )
                     }
                 }
-                Text("Start folder", style = MaterialTheme.typography.labelLarge)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (kind == Shortcut.KIND_COMMAND) Text("Start folder", style = MaterialTheme.typography.labelLarge)
+                if (kind == Shortcut.KIND_COMMAND) Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         startFolder.ifBlank { "Home" },
                         style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
@@ -188,13 +256,39 @@ fun ShortcutDialog(
                     TextButton(onClick = { picking = true }) { Text("Choose") }
                     if (startFolder.isNotBlank()) TextButton(onClick = { startFolder = "" }) { Text("Clear") }
                 }
-                Text(
-                    "Where the command starts. Pick a phone folder (it appears as /home/user/Phone/...) or any folder in Debian's own filesystem",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                SwitchLine("Phone storage", "Your phone's files at /home/user/Phone, for scripts that read or write them", storage) { storage = it }
-                SwitchLine("Run as root", "Root inside the container", root) { root = it }
+                if (kind == Shortcut.KIND_COMMAND) {
+                    Text(
+                        "Where the command starts. Pick a phone folder (it appears as /home/user/Phone/...) or any folder in Debian's own filesystem",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SwitchLine("Phone storage", "Your phone's files at /home/user/Phone, for scripts that read or write them", storage) { storage = it }
+                    SwitchLine("Web UI", "While it runs, open its web page in Tessera instead of a terminal", webEnabled) { webEnabled = it }
+                }
+                if (webEnabled && kind == Shortcut.KIND_COMMAND) {
+                    OutlinedTextField(
+                        webPort,
+                        { webPort = it.filter(Char::isDigit) },
+                        label = { Text("Port (blank finds it)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        webPath,
+                        { webPath = it },
+                        label = { Text("Path") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        webStart,
+                        { webStart = it },
+                        label = { Text("Start command (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (kind == Shortcut.KIND_COMMAND) SwitchLine("Run as root", "Root inside the container", root) { root = it }
             }
         },
         confirmButton = {
@@ -203,6 +297,8 @@ fun ShortcutDialog(
                     onSave(
                         shortcut.copy(
                             name = name.trim(),
+                            kind = kind,
+                            target = target.trim(),
                             command = command.trim(),
                             packages = packages.split(Regex("[\\s,]+")).filter { it.isNotBlank() },
                             window = window,
@@ -210,10 +306,21 @@ fun ShortcutDialog(
                             storage = storage,
                             startFolder = startFolder,
                             icon = icon,
+                            web = if (webEnabled) {
+                                WebUi(
+                                    port = webPort.toIntOrNull()?.coerceIn(0, 65535) ?: 0,
+                                    path = webPath.trim().ifBlank { "/" }.let { if (it.startsWith("/")) it else "/$it" },
+                                    startCommand = webStart.trim(),
+                                )
+                            } else null,
                         ),
                     )
                 },
-                enabled = name.isNotBlank() && command.isNotBlank(),
+                enabled = name.isNotBlank() && when (kind) {
+                    Shortcut.KIND_BROWSER -> true
+                    Shortcut.KIND_FOLDER, Shortcut.KIND_FILE, Shortcut.KIND_URL -> target.isNotBlank()
+                    else -> command.isNotBlank()
+                },
             ) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

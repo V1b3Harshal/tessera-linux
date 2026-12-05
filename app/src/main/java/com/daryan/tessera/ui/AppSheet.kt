@@ -15,6 +15,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.graphicsLayer
@@ -55,6 +56,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.daryan.tessera.container.WebPorts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +71,7 @@ import com.daryan.tessera.container.ContainerBackend
 import com.daryan.tessera.container.Enforcement
 import com.daryan.tessera.container.PermissionManifest
 import com.daryan.tessera.container.Permissions
+import com.daryan.tessera.container.RunningSession
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -78,6 +84,13 @@ fun AppSheet(
     customTabs: List<CustomTab>,
     onToggleTab: (String) -> Unit,
     onLaunch: () -> Unit,
+    /** This app's live session, if it has one: the sheet offers to switch instead of opening another. */
+    running: RunningSession? = null,
+    onSwitch: (() -> Unit)? = null,
+    /** Starts a second copy even though one is running. */
+    onNewSession: (() -> Unit)? = null,
+    /** Opens one of the app's loopback web UIs; the list is the ports found (or the fixed one). */
+    onOpenWeb: ((List<Int>) -> Unit)? = null,
     /** "Open in a folder…": the Files tab picks the folder, then this run starts there. Null hides it. */
     onLaunchIn: (() -> Unit)? = null,
     onInstall: () -> Unit,
@@ -92,6 +105,11 @@ fun AppSheet(
     /** What only this kind of app has to say, under its launch button (a desktop's way of working). */
     extras: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
+    var webPorts by remember(running?.session?.id) { mutableStateOf<List<Int>>(emptyList()) }
+    LaunchedEffect(running?.session?.id) {
+        val live = running ?: return@LaunchedEffect
+        webPorts = WebPorts.forSession(live.session.id, live.pid, WebPorts.suFor(live.backend))
+    }
     // Follows the finger: opens to the Permissions heading, drags up for the rest, down to close.
     DraggableSheet(onDismissRequest = onDismiss) { peek ->
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
@@ -131,6 +149,7 @@ fun AppSheet(
 
             Spacer(Modifier.height(24.dp))
             val needsInstall = installed == false
+            val switchTo = running != null && !app.desktop && onSwitch != null
             Surface(
                 color = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -140,7 +159,13 @@ fun AppSheet(
                     .height(56.dp)
                     .combinedClickable(
                         enabled = blocker == null,
-                        onClick = { if (needsInstall) onInstall() else onLaunch() },
+                        onClick = {
+                            when {
+                                needsInstall -> onInstall()
+                                switchTo -> onSwitch?.invoke()
+                                else -> onLaunch()
+                            }
+                        },
                         onLongClick = if (!needsInstall) onLaunchIn else null,
                     ),
             ) {
@@ -154,9 +179,33 @@ fun AppSheet(
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(
-                        blocker ?: if (needsInstall) "Install ${app.name}" else "Open ${app.name}",
+                        blocker ?: when {
+                            needsInstall -> "Install ${app.name}"
+                            switchTo -> "Switch to running"
+                            else -> "Open ${app.name}"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                     )
+                }
+            }
+            if (switchTo && onNewSession != null) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    onClick = onNewSession,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("New session", style = MaterialTheme.typography.titleSmall)
+                    }
                 }
             }
             if (!needsInstall && blocker == null && onLaunchIn != null) {
@@ -176,6 +225,29 @@ fun AppSheet(
                         Icon(LauncherIcons.Folder, null)
                         Spacer(Modifier.width(8.dp))
                         Text("Open in a folder…", style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+            }
+            val webChoices = if (running?.app?.permissions?.network == true) {
+                app.web?.port?.takeIf { it > 0 }?.let { listOf(it) } ?: webPorts
+            } else emptyList()
+            if (!needsInstall && blocker == null && running != null && onOpenWeb != null && webChoices.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    onClick = { onOpenWeb(webChoices) },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                    ) {
+                        Icon(LauncherIcons.Globe, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open web UI", style = MaterialTheme.typography.titleSmall)
                     }
                 }
             }

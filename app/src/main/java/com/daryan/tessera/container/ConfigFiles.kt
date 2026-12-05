@@ -59,7 +59,7 @@ class DirectConfigStore(private val root: File) : ConfigStore {
 class SuConfigStore(
     private val su: String,
     private val root: String,
-    /** The normal user's uid inside: 1000 in a chroot system, the app's own in a Droidspaces container. */
+    /** The normal user's uid inside: 1000 in a chroot system. */
     private val userUid: Int = 1000,
 ) : ConfigStore {
     override suspend fun read(path: String): String? = withContext(Dispatchers.IO) {

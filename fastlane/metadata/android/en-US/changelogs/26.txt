@@ -1,0 +1,1 @@
+The browser is one window with real tabs: history and http/https shortcuts in the address bar, minimize without closing tabs, and every tab (web or Linux display) listed in Sessions beside running terminals. Agents can drive the same tabs with web.* tools, read and change Tessera's settings, arrange home tabs, and refresh their own MCP wiring offline with tessera.update_mcp.

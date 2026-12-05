@@ -127,7 +127,6 @@ class AgentBridge(
             val backend = when (mode) {
                 BackendMode.PROOT -> container.proot()
                 BackendMode.CHROOT -> probe.su?.let { container.chroot(it) }
-                BackendMode.DROIDSPACES -> null
             } ?: throw IllegalStateException(
                 "This phone's ${mode.label} backend is not ready; open Tessera and start an app once, then retry",
             )

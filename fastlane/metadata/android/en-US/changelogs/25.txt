@@ -1,0 +1,1 @@
+The in-app browser is now an agent surface: web.* tools read and drive the same page you see, and ui.* tools move the launcher. Tighter terminal header and extra keys, and a cleaner Files screen.
