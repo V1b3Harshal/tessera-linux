@@ -39,6 +39,24 @@ internal object AgentPrompts {
             """.trimIndent()
         },
         Prompt(
+            "run-as-root",
+            "Run as root",
+            "Give a harness a real root login when it needs one, for now or from now on, without breaking the user's install.",
+            listOf("app" to "the app or shortcut id that needs root"),
+        ) { args ->
+            val app = args["app"].orEmpty().ifBlank { "the app" }
+            """
+            Run $app as root in Tessera. Root is a login identity, not just uid 0 in the user's home.
+
+            1. Find the id with apps.list or shortcuts.list. shortcuts.list reports the effective identity; sessions.list has root on every running session.
+            2. One session only: apps.launch with id and root=true (or shortcuts.run with id and root=true). This leaves the tile's saved choice alone.
+            3. From now on: apps.set_root with id and root=true. The next launch of that tile is root; running sessions keep their identity until restarted.
+            4. Root sessions get /root, XDG_RUNTIME_DIR=/tmp/runtime-root and TMPDIR=/tmp/root. The first root session copies the user's harness config and auth once; code is shared, root and user sessions can run together. Do not chown the user's home to root: that is what this replaces.
+            5. Each identity has its own config: changes made as root do not appear for the user, and the other way round. Say so when that matters.
+            6. Go back with apps.set_root root=false, then relaunch. Do not run destructive commands as root without the user's explicit agreement.
+            """.trimIndent()
+        },
+        Prompt(
             "give-me-a-screen",
             "Give an app a screen",
             "Start a display only when a human needs to watch or take over, run the GUI app on it, and hand it over.",

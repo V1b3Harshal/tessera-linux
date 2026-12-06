@@ -338,16 +338,53 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         "apps.launch",
         "apps",
         "Launch a Linux app",
-        "Starts an app or shortcut from apps.list, exactly as its launcher icon would. Returns the session id to follow with sessions.log.",
+        "Starts an app or shortcut from apps.list, exactly as its launcher icon would. Pass root to start this one session as root or user without changing the tile. Returns the session id to follow with sessions.log.",
         objectSchema(
-            JSONObject().put("id", stringProperty("The app id from apps.list.")),
+            JSONObject()
+                .put("id", stringProperty("The app id from apps.list."))
+                .put("root", booleanProperty("Start this session as root (true) or the user (false), whatever the tile's saved choice is. Omit to use the saved identity.")),
             required = listOf("id"),
         ),
     ) { args, _ ->
         val id = args.requireString("id")
         val app = bridge.apps().firstOrNull { it.id == id }
             ?: throw IllegalArgumentException("No app with id '$id'; call apps.list")
-        bridge.launch(bridge.applyOverrides(app))
+        val launch = bridge.applyOverrides(app).let { effective ->
+            if (args.has("root")) effective.copy(permissions = effective.permissions.copy(root = args.optBoolean("root"))) else effective
+        }
+        bridge.launch(launch)
+    }
+
+    add(
+        "apps.set_root",
+        "apps",
+        "Choose an app's root identity",
+        "Sets whether an app or shortcut starts as root from now on. Root is a login of its own: /root, its own runtime and temp folders, and the user's harness config copied there once. The change applies to new sessions; running ones keep their identity. For one session only, use apps.launch or shortcuts.run with root instead.",
+        objectSchema(
+            JSONObject()
+                .put("id", stringProperty("The app id from apps.list."))
+                .put("root", booleanProperty("true to start as root, false to start as the user.")),
+            required = listOf("id", "root"),
+        ),
+        destructive = true,
+    ) { args, _ ->
+        val id = args.requireString("id")
+        val root = args.optBoolean("root")
+        val app = bridge.apps().firstOrNull { it.id == id }
+            ?: throw IllegalArgumentException("No app with id '$id'; call apps.list")
+        if (Shortcut.isShortcut(app)) {
+            val shortcut = container.shortcuts.shortcuts.value.firstOrNull { it.id == Shortcut.idOf(app) }
+                ?: throw IllegalArgumentException("No shortcut '$id'; call shortcuts.list")
+            val saved = shortcut.copy(root = root)
+            container.shortcuts.save(saved)
+            container.permissions.carryShortcutRoot(saved)
+        } else {
+            val effective = bridge.applyOverrides(app).permissions
+            val problems = container.permissions.set(app, effective.copy(root = root), app.permissions)
+            if (problems.isNotEmpty()) throw IllegalArgumentException(problems.joinToString("; "))
+        }
+        val now = bridge.apps().firstOrNull { it.id == id }?.let { bridge.applyOverrides(it).permissions.root } ?: root
+        JSONObject().put("ok", true).put("id", id).put("root", now).put("appliesTo", "new sessions")
     }
 
     add(
@@ -1489,9 +1526,11 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         "shortcuts.run",
         "shortcuts",
         "Run a shortcut",
-        "Starts one of the user's shortcuts exactly as its icon does.",
+        "Starts one of the user's shortcuts exactly as its icon does. Pass root to start this one session as root or user without changing the tile.",
         objectSchema(
-            JSONObject().put("id", stringProperty("The shortcut id from shortcuts.list.")),
+            JSONObject()
+                .put("id", stringProperty("The shortcut id from shortcuts.list."))
+                .put("root", booleanProperty("Start this session as root (true) or the user (false). Omit to use the saved identity.")),
             required = listOf("id"),
         ),
     ) { args, _ ->
@@ -1499,7 +1538,10 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         val shortcut = container.shortcuts.shortcuts.value.firstOrNull { it.id == id }
             ?: throw IllegalArgumentException("No shortcut '$id'; call shortcuts.list")
         val manifest = shortcut.toManifest(container.diagnostics.dir)
-        bridge.launch(bridge.applyOverrides(manifest))
+        val launch = bridge.applyOverrides(manifest).let { effective ->
+            if (args.has("root")) effective.copy(permissions = effective.permissions.copy(root = args.optBoolean("root"))) else effective
+        }
+        bridge.launch(launch)
     }
 
     // ---- web UIs --------------------------------------------------------------------------
