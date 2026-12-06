@@ -176,7 +176,9 @@ CTTY=
 START='if [ -n "$TESSERA_CWD" ]; then cd "$TESSERA_CWD" 2>/dev/null || cd "$HOME" 2>/dev/null; else cd "$HOME" 2>/dev/null; fi; exec '
 
 if [ "$RUN_AS_ROOT" = 1 ]; then
-  exec "$bb" chroot "$R" $SETSID /usr/bin/env -i "$@" /bin/sh -c "$START$CMD"
+  # Root is a login of its own: /root, its own runtime and temp folders, and the user's
+  # harness config copied once (tessera-prepare), not just uid 0 in the user's home.
+  exec "$bb" chroot "$R" $SETSID /usr/bin/env -i "$@" /run/tessera/tessera-prepare root 0 /bin/sh -c "$START$CMD"
 fi
 # Apps run as the launcher app's own uid (APP_UID), not Debian's usual 1000: on Android, 1000 is
 # "system", which system services trust. The app's uid carries no rights beyond the app's, and
@@ -220,4 +222,4 @@ if [ -n "$GROUPS_LIST" ]; then GROUP_ARG="--groups=$GROUPS_LIST"; else GROUP_ARG
 # setpriv is in util-linux (essential on Debian). --no-new-privs keeps setuid binaries inert.
 exec "$bb" chroot "$R" $SETSID /usr/bin/setpriv --reuid="$U" --regid="$U" \
   "$GROUP_ARG" --no-new-privs --inh-caps=-all \
-  /usr/bin/env -i "$@" /bin/sh -c "$START$CMD"
+  /usr/bin/env -i "$@" /run/tessera/tessera-prepare user "$U" /bin/sh -c "$START$CMD"

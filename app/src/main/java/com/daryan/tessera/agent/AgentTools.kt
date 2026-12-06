@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import com.daryan.tessera.BackendMode
 import com.daryan.tessera.Shortcut
+import com.daryan.tessera.carryShortcutRoot
 import com.daryan.tessera.container.FsGrant
 import com.daryan.tessera.container.ContainerBackend
 import com.daryan.tessera.container.DisplayServer
@@ -396,6 +397,7 @@ internal fun registerAgentTools(bridge: AgentBridge) {
                         .put("app", s.app.name)
                         .put("appId", s.app.id)
                         .put("backend", s.backend)
+                        .put("root", s.app.permissions.root)
                         .put("pid", s.pid)
                         .put("running", s.running)
                         .put("status", s.statusLabel)
@@ -1376,7 +1378,8 @@ internal fun registerAgentTools(bridge: AgentBridge) {
                         .put("kind", s.kind)
                         .put("target", s.target)
                         .put("window", s.window)
-                        .put("root", s.root)
+                        // The effective identity: a permission override may set root too.
+                        .put("root", container.permissions.apply(s.toManifest()).permissions.root)
                         .put(
                             "web",
                             s.web?.let {
@@ -1460,6 +1463,7 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         val saved = if (shortcut.id.isNotEmpty()) shortcut
         else shortcut.copy(id = Shortcut.newId(name, container.shortcuts.shortcuts.value.map { it.id }))
         container.shortcuts.save(saved)
+        container.permissions.carryShortcutRoot(saved)
         JSONObject().put("ok", true).put("id", saved.id).put("shortcut", shortcutJson(saved))
     }
 

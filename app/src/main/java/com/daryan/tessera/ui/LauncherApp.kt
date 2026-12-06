@@ -744,7 +744,12 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     onOpen = openTile,
                     pinned = pinned,
                     onTogglePin = { vm.tabStore.togglePinned(it.id) },
-                    onEditShortcut = { app -> vm.shortcuts.value.firstOrNull { it.id == Shortcut.idOf(app) }?.let { editingShortcut = it } },
+                    onEditShortcut = { app ->
+                        vm.shortcuts.value.firstOrNull { it.id == Shortcut.idOf(app) }?.let {
+                            // The tile's effective identity may come from a permission override.
+                            editingShortcut = it.copy(root = app.permissions.root)
+                        }
+                    },
                     onNewShortcut = { editingShortcut = Shortcut(id = "", name = "", command = "") },
                     onUninstall = { app ->
                         val shortcut = vm.shortcuts.value.firstOrNull { Shortcut.isShortcut(app) && it.id == Shortcut.idOf(app) }

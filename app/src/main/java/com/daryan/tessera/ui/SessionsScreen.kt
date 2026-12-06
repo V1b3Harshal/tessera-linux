@@ -255,6 +255,7 @@ private fun SessionCard(
                         buildString {
                             append(s.statusLabel)
                             append(" · ${s.backend}")
+                            append(if (s.app.permissions.root) " · root" else " · user")
                             s.session.display?.let { append(" · display :$it") }
                         },
                         style = MaterialTheme.typography.bodySmall,

@@ -44,8 +44,11 @@ In either engine a GUI app gets **its own X server** (a Termux:X11 fork) and its
 `matchbox-window-manager` keeping it fullscreen. Tessera follows the X windows and gives each one an
 Android task, which is why one app can own several Recents cards.
 
-Useful environment inside a session: `HOME=/home/user` (`/root` for a root app), `DISPLAY=:N`
-unique per session, `TMPDIR=/tmp`, and `PULSE_SERVER` when audio was granted.
+Useful environment inside a session: `HOME=/home/user` (`/root` for a root app, with its own
+`XDG_RUNTIME_DIR=/tmp/runtime-root` and `TMPDIR=/tmp/root`), `DISPLAY=:N` unique per session,
+`TMPDIR=/tmp/user` for the user profile, and `PULSE_SERVER` when audio was granted. Root is a
+login of its own: the first root session copies the user's harness config and auth into `/root`
+once (`/run/tessera/tessera-prepare`), and Hermes uses `HERMES_HOME=/root/.hermes`.
 
 ## The sandbox rule, which causes most "it just closes" reports
 

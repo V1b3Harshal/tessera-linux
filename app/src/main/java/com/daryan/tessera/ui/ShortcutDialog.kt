@@ -288,7 +288,9 @@ fun ShortcutDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                if (kind == Shortcut.KIND_COMMAND) SwitchLine("Run as root", "Root inside the container", root) { root = it }
+                if (kind == Shortcut.KIND_COMMAND) {
+                    SwitchLine("Run as root", "Starts in root's own session (/root, its own config). New launches only.", root) { root = it }
+                }
             }
         },
         confirmButton = {

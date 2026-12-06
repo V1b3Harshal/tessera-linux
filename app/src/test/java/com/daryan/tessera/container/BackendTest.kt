@@ -52,6 +52,31 @@ class BackendTest {
         assertEquals("/app/lib/libproot-loader.so", spec.env["PROOT_LOADER"])
     }
 
+    @Test fun `each identity is a login with its own home, runtime and temp`() {
+        val proot = ProotBackend(paths, exists = { true }, appId = 10484 to 10484)
+        val user = proot.buildLaunch(offline, session).argv
+        assertTrue("HOME=/home/user" in user)
+        assertTrue("USER=user" in user)
+        assertTrue("LOGNAME=user" in user)
+        assertTrue("TMPDIR=/tmp/user" in user)
+        assertTrue("XDG_RUNTIME_DIR=/tmp/runtime-user" in user)
+        assertTrue("/run/tessera/tessera-prepare" in user)
+        assertTrue("user" in user)
+
+        val rootApp = offline.copy(permissions = Permissions(root = true))
+        val root = proot.buildLaunch(rootApp, session).argv
+        assertTrue("HOME=/root" in root)
+        assertTrue("USER=root" in root)
+        assertTrue("LOGNAME=root" in root)
+        assertTrue("TMPDIR=/tmp/root" in root)
+        assertTrue("XDG_RUNTIME_DIR=/tmp/runtime-root" in root)
+        // Root runs the prepare script as uid 0; the app's own command follows it.
+        val at = root.indexOf("/run/tessera/tessera-prepare")
+        assertTrue(at > 0)
+        assertEquals(listOf("root", "0"), root.subList(at + 1, at + 3))
+        assertEquals(rootApp.exec, root.takeLast(rootApp.exec.size))
+    }
+
     @Test fun `non-root proot sessions emulate set-id calls as the app user`() {
         val proot = ProotBackend(paths, exists = { true }, appId = 10484 to 10484)
         assertTrue("--change-id=10484:10484" in proot.buildLaunch(offline, session).argv)

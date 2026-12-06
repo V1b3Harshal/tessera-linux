@@ -71,6 +71,12 @@ class ProotBackend(
             val env = guestEnv(app, session) + SANDBOX_OFF
             val usb = if (session.usbFds.isEmpty()) emptyMap() else UsbBridge.env(session.usbFds, env)
             addAll((env + usb).map { (k, v) -> "$k=$v" })
+            // Both profiles share this script; it prepares /root or /home/user and then
+            // execs the command. Root runs it as root, the user profile as the app's uid.
+            add("/bin/sh")
+            add("${ContainerPaths.AGENT_GUEST}/tessera-prepare")
+            add(if (p.root) "root" else "user")
+            add(if (p.root) "0" else (appId?.first ?: 0).toString())
             addAll(guestCommand(app))
         }
         return LaunchSpec(argv, paths.prootEnv(), paths.filesDir.invariantSeparatorsPath)
@@ -207,18 +213,28 @@ internal fun uiScaleEnv(percent: Int): Map<String, String> {
     )
 }
 
-/** The root shell is the one root session that starts in root's own home. */
-private const val ROOT_SHELL = "root-shell"
-
-/** Where an app starts: the root shell in /root, everything else in the user's home. */
+/** Where an app starts: root apps in root's home, everything else in the user's. */
 internal fun guestHome(app: PermissionManifest): String =
-    if (app.permissions.root && app.id != ROOT_SHELL) "/home/user" else if (app.permissions.root) "/root" else "/home/user"
+    if (app.permissions.root) "/root" else "/home/user"
 
 /** Environment inside the container; shared by both backends. */
 internal fun guestEnv(app: PermissionManifest, session: Session): Map<String, String> = buildMap {
     val p = app.permissions
     put("HOME", guestHome(app))
     put("USER", if (p.root) "root" else "user")
+    put("LOGNAME", if (p.root) "root" else "user")
+    put("SHELL", "/bin/bash")
+    // Hermes keeps its data beside its home; its launcher does not follow $HOME alone.
+    put("HERMES_HOME", "${if (p.root) "/root" else "/home/user"}/.hermes")
+    // Each identity gets its own runtime and temp folder (Tessera's prepare script makes
+    // them 0700): two homes sharing one mutable runtime is invalid for at least one user.
+    // A Flathub app keeps the shared /tmp, its root being built around one anyway.
+    if (!session.flatpak) {
+        put("XDG_RUNTIME_DIR", if (p.root) "/tmp/runtime-root" else "/tmp/runtime-user")
+        put("TMPDIR", if (p.root) "/tmp/root" else "/tmp/user")
+    } else {
+        put("TMPDIR", "/tmp")
+    }
     put("PATH", ContainerPaths.GUEST_PATH)
     // Chroot reads it as the start folder; PRoot gets it as --cwd.
     app.cwd?.let { put("TESSERA_CWD", it) }
@@ -226,7 +242,6 @@ internal fun guestEnv(app: PermissionManifest, session: Session): Map<String, St
     put("LANG", "C.UTF-8")
     putAll(GuestLocale.env())
     put("TERM", session.term)
-    put("TMPDIR", "/tmp")
     // Inherited by everything the session starts, daemons that detach from its process tree
     // included (D-Bus, the accessibility bus), so ending the session can find them all.
     put(SESSION_ENV, session.id)

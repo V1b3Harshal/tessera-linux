@@ -60,6 +60,22 @@ class HostProbe(private val paths: ContainerPaths) {
             chrootRootfs = File("/data/local/linux/$distro"),
         )
 
+        /**
+         * Copies the script every session runs first: it gives the session its login identity
+         * (/root or /home/user, its runtime and temp folders, and the user's harness config on
+         * the first root launch). Installed at startup, not by the agent, since sessions need it
+         * with the MCP bridge off too.
+         */
+        fun installPrepareScript(context: Context, paths: ContainerPaths) {
+            paths.agentDir.mkdirs()
+            val target = File(paths.agentDir, "tessera-prepare")
+            context.assets.open("agent/tessera-prepare").use { input ->
+                target.outputStream().use { input.copyTo(it) }
+            }
+            target.setExecutable(true, false)
+            target.setReadable(true, false)
+        }
+
         /** Copies the root-side launch script out of the APK so `su` can run it. */
         fun installChrootScript(context: Context, paths: ContainerPaths) {
             val target = paths.chrootScript

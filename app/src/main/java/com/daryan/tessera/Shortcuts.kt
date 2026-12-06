@@ -5,6 +5,7 @@ package com.daryan.tessera
 
 import com.daryan.tessera.container.FsGrant
 import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.container.PermissionOverrides
 import com.daryan.tessera.container.Permissions
 import com.daryan.tessera.container.PhoneStorage
 import com.daryan.tessera.container.WebUi
@@ -21,6 +22,19 @@ const val SHORTCUTS_TAB = "Shortcuts"
 /** Helper binaries (an agent's ACP server, its one-query runner) live here, apart from the main tiles. */
 const val ADVANCED_TAB = "Advanced"
 private const val ID_PREFIX = "shortcut-"
+
+/**
+ * Carries a shortcut's "Run as root" switch into the user's permission override for it: an
+ * override replaces the manifest's whole Permissions, so without this the switch would be
+ * ignored once the user changed any permission of the tile.
+ */
+fun PermissionOverrides.carryShortcutRoot(shortcut: Shortcut) {
+    val manifest = shortcut.toManifest()
+    val override = overrides.value[manifest.id] ?: return
+    if (override.root != manifest.permissions.root) {
+        set(manifest, override.copy(root = manifest.permissions.root), manifest.permissions)
+    }
+}
 
 /** A command the user put on the launcher as an icon of its own. */
 @Serializable

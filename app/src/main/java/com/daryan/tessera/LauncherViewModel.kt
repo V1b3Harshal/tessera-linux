@@ -212,6 +212,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         val s = if (shortcut.id.isNotEmpty()) shortcut
         else shortcut.copy(id = Shortcut.newId(shortcut.name, container.shortcuts.shortcuts.value.map { it.id }))
         container.shortcuts.save(s)
+        container.permissions.carryShortcutRoot(s)
     }
 
     fun deleteShortcut(app: PermissionManifest) {

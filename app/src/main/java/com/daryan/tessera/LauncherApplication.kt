@@ -243,6 +243,7 @@ class LauncherContainer(private val app: Application) {
             // Whatever a previous run of the app left behind can't be in use any more.
             ProcessTree.killLeftovers(Process.myPid(), Process.myUid())
             HostProbe.installChrootScript(app, paths)
+            HostProbe.installPrepareScript(app, paths)
             // Refreshed every start so btime and the CPU count stay current.
             FakeProc.write(paths.fakeProcDir)
             runCatching { FakeProc.clearSveShaders(paths.prootRootfs) }

@@ -1,0 +1,72 @@
+#!/bin/sh
+# Copyright (C) 2026 Daryan Kamaran Karim
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Tessera's login-identity setup, run inside the container before an app's command:
+#   tessera-prepare root|user <uid> <command...>
+#
+# A root session is a real login, not just uid 0: its own home (/root), temporary
+# folder and XDG runtime dir, so harnesses that check file ownership (a gateway
+# socket, a venv) see root-owned state instead of the user's. The user profile
+# keeps /home/user. The user's harness config and auth are copied once, so the
+# first root session starts signed in; the code itself stays shared.
+
+# Everything the user's harnesses keep (config, credentials, sessions) but not
+# their code, tools, venvs or caches, which root reads from the shared install.
+copy_harness_state() {
+  src=/home/user
+  dst=/root
+  for rel in .config/opencode .local/share/opencode; do
+    [ -e "$src/$rel" ] || continue
+    [ -e "$dst/$rel" ] && continue
+    mkdir -p "$(dirname "$dst/$rel")" 2>/dev/null
+    cp -a "$src/$rel" "$dst/$rel" 2>/dev/null || true
+  done
+  [ -d "$src/.hermes" ] || return 0
+  mkdir -p "$dst/.hermes" 2>/dev/null
+  for name in .env SOUL.md auth.json channel_directory.json config.yaml install_id \
+    log_hash_salt projects.db processes.json shared-state.db state.db kanban.db \
+    tui-theme-boot.json; do
+    for f in "$src/.hermes/$name"*; do
+      [ -e "$f" ] || continue
+      [ -e "$dst/.hermes/${f##*/}" ] && continue
+      cp -a "$f" "$dst/.hermes/" 2>/dev/null || true
+    done
+  done
+  for d in cron hooks kanban memories pairing pending_messages platforms plugins \
+    sessions shared skills whatsapp; do
+    [ -d "$src/.hermes/$d" ] || continue
+    [ -e "$dst/.hermes/$d" ] && continue
+    cp -a "$src/.hermes/$d" "$dst/.hermes/" 2>/dev/null || true
+  done
+  chown -R 0:0 "$dst/.config" "$dst/.local" "$dst/.hermes" 2>/dev/null || true
+}
+
+identity=${1:-user}
+uid=${2:-}
+[ "$#" -ge 2 ] && shift 2
+
+case "$identity" in
+root)
+  home=/root
+  tmp=/tmp/root
+  runtime=/tmp/runtime-root
+  mkdir -p "$home" "$tmp" "$runtime" 2>/dev/null || exit 1
+  chown 0:0 "$home" "$tmp" "$runtime" 2>/dev/null || true
+  chmod 700 "$home" "$tmp" "$runtime" 2>/dev/null || true
+  if [ ! -e "$home/.tessera-migrated" ]; then
+    copy_harness_state
+    : > "$home/.tessera-migrated" 2>/dev/null || true
+  fi
+  ;;
+*)
+  home=/home/user
+  tmp=/tmp/user
+  runtime=/tmp/runtime-user
+  mkdir -p "$home" "$tmp" "$runtime" 2>/dev/null || true
+  [ -n "$uid" ] && chown "$uid:$uid" "$tmp" "$runtime" 2>/dev/null || true
+  chmod 700 "$tmp" "$runtime" 2>/dev/null || true
+  ;;
+esac
+
+exec "$@"

@@ -136,7 +136,7 @@ fun AppSheet(
                             if (backend is com.daryan.tessera.container.ProotBackend) {
                                 "Runs as root inside Linux (PRoot's fake root: it can't touch Android)."
                             } else {
-                                "Runs as root inside Linux, through Android's root shell."
+                                "Runs as root inside Linux, through Android's root shell, in root's own /root session."
                             }
                         } else {
                             "Runs as your unprivileged Linux user."

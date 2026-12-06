@@ -3,6 +3,9 @@
 
 package com.daryan.tessera
 
+import com.daryan.tessera.container.PermissionOverrides
+import com.daryan.tessera.container.Permissions
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -57,6 +60,19 @@ class ShortcutsTest {
         assertEquals(sd, drive.cwd)
         assertTrue(drive.permissions.filesystem.any { it.path == sd })
         assertEquals(1, drive.permissions.filesystem.count { it.path == sd })
+    }
+
+    @Test fun `the root switch reaches a saved permission override`() {
+        val permissions = PermissionOverrides(File(tmp.root, "permissions.json"))
+        val shortcut = Shortcut("h", "Hermes", "hermes", root = true)
+        val manifest = shortcut.toManifest()
+        // What the app stores when the user changes a permission by hand.
+        permissions.set(manifest, Permissions(network = true, audio = true), manifest.permissions)
+        assertFalse(permissions.apply(manifest).permissions.root)
+        permissions.carryShortcutRoot(shortcut)
+        assertTrue(permissions.apply(manifest).permissions.root)
+        // Other choices in the override survive the switch.
+        assertTrue(permissions.apply(manifest).permissions.audio)
     }
 
     @Test fun `a new store starts empty and persists edits`() {
