@@ -44,10 +44,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import com.daryan.tessera.browser.WebSurfaceActivity
+import com.daryan.tessera.container.DisplayServer
 import com.daryan.tessera.container.RunningSession
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** Lines a log shows before it is opened. */
@@ -69,30 +68,24 @@ fun SessionsScreen(
     /** What an ended session said it was missing, when a package would bring it. */
     missingFor: (RunningSession) -> com.daryan.tessera.store.Missing? = { null },
     onInstallMissing: (com.daryan.tessera.container.PermissionManifest, com.daryan.tessera.store.Missing) -> Unit = { _, _ -> },
-    /** Browser tabs, so the tab is the one place that shows everything open. */
+    /** Linux screens that are up right now; each opens in AVNC. */
+    displays: List<DisplayServer.State> = emptyList(),
+    onOpenDisplay: (DisplayServer.State) -> Unit = {},
+    onStopDisplay: (String) -> Unit = {},
+    onNewDisplay: () -> Unit = {},
+    /** True while a display starts or ends, so the card's buttons stay disabled. */
+    displayBusy: Boolean = false,
+    /** Whether AVNC is installed; null before it is checked. */
+    viewerInstalled: Boolean? = null,
+    onInstallViewer: () -> Unit = {},
 ) {
-    val browser by produceState(emptyList<BrowserRow>()) {
-        while (true) {
-            value = com.daryan.tessera.browser.WebBrowser.all().map { surface ->
-                BrowserRow(
-                    id = surface.id,
-                    title = surface.title().ifBlank { "New tab" },
-                    url = surface.url(),
-                    display = surface.kind == WebSurfaceActivity.KIND_DISPLAY,
-                    active = surface.id == com.daryan.tessera.browser.WebBrowser.activeId(),
-                    surface = surface,
-                )
-            }
-            delay(1_500)
-        }
-    }
     val ids = sessions.map { it.session.id }.toSet()
     // Linux work that isn't an app the user opened: the Files tab's shells, apt.
     val background = processes.orEmpty().filter { it.session !in ids }.groupBy { it.session }
-    if (sessions.isEmpty() && background.isEmpty() && browser.isEmpty()) {
+    if (sessions.isEmpty() && background.isEmpty() && displays.isEmpty()) {
         EmptyState(
             title = "No sessions running",
-            body = "Open an app from Apps, or a page from the Browser. Everything stays here when you leave.",
+            body = "Open an app from Apps, or start a screen here. Everything stays here when you leave.",
             padding = padding,
         )
         return
@@ -112,13 +105,21 @@ fun SessionsScreen(
                 processes,
                 running = sessions.count { it.running },
                 onCloseAll = onCloseAll,
-                browserTabs = browser.size,
                 modifier = Modifier.animateItem(),
             )
         }
-        if (browser.isNotEmpty()) {
-            item(key = "browser") {
-                BrowserCard(browser, modifier = Modifier.animateItem())
+        if (displays.isNotEmpty() || viewerInstalled == false) {
+            item(key = "screens") {
+                ScreenCard(
+                    displays,
+                    displayBusy,
+                    viewerInstalled,
+                    onOpenDisplay,
+                    onStopDisplay,
+                    onNewDisplay,
+                    onInstallViewer,
+                    Modifier.animateItem(),
+                )
             }
         }
         items(sessions.asReversed(), key = { it.session.id }) { s ->
@@ -146,18 +147,18 @@ fun SessionsScreen(
     }
 }
 
-/** The browser's open tabs, with their addresses, so Sessions shows everything that is open. */
-private data class BrowserRow(
-    val id: String,
-    val title: String,
-    val url: String,
-    val display: Boolean,
-    val active: Boolean,
-    val surface: com.daryan.tessera.browser.WebBrowser.Surface?,
-)
-
+/** The Linux screens that are up, each a row that hands it to AVNC. */
 @Composable
-private fun BrowserCard(tabs: List<BrowserRow>, modifier: Modifier = Modifier) {
+private fun ScreenCard(
+    displays: List<DisplayServer.State>,
+    busy: Boolean,
+    viewerInstalled: Boolean?,
+    onOpen: (DisplayServer.State) -> Unit,
+    onStop: (String) -> Unit,
+    onNew: () -> Unit,
+    onInstallViewer: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Surface(
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -165,54 +166,64 @@ private fun BrowserCard(tabs: List<BrowserRow>, modifier: Modifier = Modifier) {
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(LauncherIcons.Globe, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                Icon(LauncherIcons.Monitor, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
-                Text("Browser", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text("Screens", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Text(
-                    if (tabs.isEmpty()) "No tabs" else "${tabs.size} ${if (tabs.size == 1) "tab" else "tabs"}",
+                    if (displays.isEmpty()) "None" else "${displays.size} ${if (displays.size == 1) "screen" else "screens"}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(onClick = onNew, enabled = !busy) { Text("New screen") }
             }
-            tabs.forEach { tab ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            if (viewerInstalled == false) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f).clickable {
-                            com.daryan.tessera.browser.WebBrowser.activate(tab.id)
-                            com.daryan.tessera.browser.WebBrowser.host?.bringToFront()
-                        }.padding(vertical = 8.dp),
-                    ) {
-                        Icon(
-                            if (tab.display) LauncherIcons.Monitor else LauncherIcons.Globe,
-                            null,
-                            Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Column(Modifier.padding(12.dp)) {
+                        Text("AVNC shows these screens", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Install AVNC once; after that a screen opens straight in it.",
+                            style = MaterialTheme.typography.bodySmall,
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                tab.title,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (tab.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                            )
-                            Text(
-                                (if (tab.display) "Linux screen · " else "") + tab.url.ifBlank { "about:blank" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
+                        Spacer(Modifier.height(8.dp))
+                        FilledTonalButton(onClick = onInstallViewer) { Text("Get AVNC") }
+                    }
+                }
+            }
+            displays.forEach { state ->
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Linux :${state.display}",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (state.ready) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                        )
+                        Text(
+                            when {
+                                state.ready -> "AVNC · vnc://127.0.0.1:${state.vnc}"
+                                state.stale -> "Half up: ${state.failed.joinToString()} missing"
+                                else -> "Not answering"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    if (state.ready) {
+                        FilledTonalButton(onClick = { onOpen(state) }, enabled = !busy && viewerInstalled != false) {
+                            Text("Open")
                         }
+                        Spacer(Modifier.width(6.dp))
                     }
-                    if (tab.active) {
-                        Text("Open", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    }
-                    IconButton(onClick = { tab.surface?.close?.invoke() }) {
-                        Icon(Icons.Rounded.Close, "Close tab", Modifier.size(18.dp))
+                    IconButton(onClick = { onStop(state.id) }, enabled = !busy) {
+                        Icon(Icons.Rounded.Close, "End screen", Modifier.size(18.dp))
                     }
                 }
             }

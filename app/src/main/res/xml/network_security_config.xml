@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Linux's displays are served on this phone's loopback (noVNC); that is HTTP/WS without TLS,
-     which Android would otherwise refuse for the in-app viewer. Nothing else is cleartext. -->
+<!-- Linux apps' local web UIs are served on this phone's loopback as plain HTTP; Android would
+     otherwise refuse the app's own loopback checks. Nothing else is cleartext. -->
 <network-security-config>
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="true">localhost</domain>

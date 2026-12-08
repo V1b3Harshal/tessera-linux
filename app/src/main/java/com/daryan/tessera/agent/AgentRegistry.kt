@@ -92,7 +92,7 @@ class AgentRegistry {
         appendLine("- Prefer the narrowest tool. `shell.device` runs as root: use it when nothing else fits.")
         appendLine("- Tools marked destructive change the phone. Say what you will do first.")
         appendLine("- Paths in `files.*` are Android paths, not container paths.")
-        appendLine("- `web.*` drives the in-app browser the user is looking at; `ui.*` moves the launcher, so the user sees what you do.")
+        appendLine("- `display.open` hands a Linux screen to AVNC; `web.open` opens a page in the phone's browser and cannot be driven afterwards. `ui.*` moves the launcher, so the user sees what you do.")
         appendLine("- The tool list can change when Tessera updates; call `tessera tools` for the live set.")
         appendLine()
         appendLine("Tool groups:")

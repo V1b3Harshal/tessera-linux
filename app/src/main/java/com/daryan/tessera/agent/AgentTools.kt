@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import com.daryan.tessera.BackendMode
 import com.daryan.tessera.Shortcut
+import com.daryan.tessera.WebLinks
 import com.daryan.tessera.carryShortcutRoot
 import com.daryan.tessera.container.FsGrant
 import com.daryan.tessera.container.ContainerBackend
@@ -542,16 +543,12 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         }
     }
 
-    /** A display by id, by port, or the only one running; the id is what tools should pass. */
+    /** A display by id, or the only one running; the id is what tools should pass. */
     suspend fun resolveDisplay(args: JSONObject): DisplayServer.State {
         val displays = displayStates()
         args.optionalString("id")?.let { id ->
             return displays.firstOrNull { it.id == id }
                 ?: throw IllegalArgumentException("No display with id $id; call display.status")
-        }
-        args.optInt("port", -1).takeIf { it > 0 }?.let { port ->
-            return displays.firstOrNull { it.port == port }
-                ?: throw IllegalArgumentException("No display on port $port; call display.status")
         }
         return displays.singleOrNull()
             ?: throw IllegalArgumentException(
@@ -563,36 +560,71 @@ internal fun registerAgentTools(bridge: AgentBridge) {
     add(
         "display.open",
         "display",
-        "Open the visual display",
-        "Shows a Linux display as a browser tab: noVNC on this phone's loopback. Keyboard and pointer work there, and the screen stays on. Pass `id` from display.start/status, or `url` for another page; with one display running and neither given, it opens that one.",
+        "Open a screen in AVNC",
+        "Hands a running display to AVNC, the phone's VNC viewer (com.gaurav.avnc), at vnc://127.0.0.1:<port>. Keyboard and pointer work there, and the screen stays on. Pass `id` from display.start/status; with one display running it opens that one. If AVNC is missing, its store page opens instead and the error says so.",
         objectSchema(
-            JSONObject()
-                .put("id", stringProperty("Display id from display.start or display.status."))
-                .put("url", stringProperty("Full noVNC URL, instead of an id."))
-                .put("title", stringProperty("Window title; defaults to Display.")),
+            JSONObject().put("id", stringProperty("Display id from display.start or display.status.")),
         ),
     ) { args, _ ->
-        val url = args.optionalString("url")
-            ?: DisplayServer.url(resolveDisplay(args).port)
-        com.daryan.tessera.browser.WebSurfaceActivity.openDisplay(context, url, args.optionalString("title"))
-        JSONObject().put("opened", true).put("url", url)
+        val state = resolveDisplay(args)
+        if (!com.daryan.tessera.DisplayViewer.installed(context)) {
+            com.daryan.tessera.DisplayViewer.install(context)
+            throw IllegalStateException(
+                "AVNC (com.gaurav.avnc) isn't installed; its store page is open. " +
+                    "Install it, then call display.open again.",
+            )
+        }
+        val url = com.daryan.tessera.DisplayViewer.uri(state.vnc, "Tessera :${state.display}")
+        if (!com.daryan.tessera.DisplayViewer.open(context, state.vnc, "Tessera :${state.display}")) {
+            throw IllegalStateException("AVNC did not open $url")
+        }
+        JSONObject().put("opened", true).put("viewer", "avnc").put("vnc", state.vnc).put("url", url)
+    }
+
+    add(
+        "display.viewer",
+        "display",
+        "Check the screen viewer",
+        "Whether AVNC (com.gaurav.avnc) is installed, its version, and the vnc:// address displays open at. Read-only; display.install opens its store page.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        val version = com.daryan.tessera.DisplayViewer.version(context)
+        JSONObject()
+            .put("viewer", "avnc")
+            .put("package", com.daryan.tessera.DisplayViewer.PACKAGE)
+            .put("installed", version != null || com.daryan.tessera.DisplayViewer.installed(context))
+            .put("version", version ?: JSONObject.NULL)
+            .put("store", com.daryan.tessera.DisplayViewer.STORE)
+    }
+
+    add(
+        "display.install",
+        "display",
+        "Install the screen viewer",
+        "Opens AVNC's store page so the user can install it. Tessera can't install another app silently. Returns already=true when AVNC is installed; then display.open can use it.",
+        objectSchema(JSONObject()),
+    ) { _, _ ->
+        val installed = com.daryan.tessera.DisplayViewer.installed(context)
+        if (!installed) com.daryan.tessera.DisplayViewer.install(context)
+        JSONObject().put("already", installed).put("package", com.daryan.tessera.DisplayViewer.PACKAGE)
+            .put("store", com.daryan.tessera.DisplayViewer.STORE)
     }
 
     add(
         "display.start",
         "display",
         "Start a Linux screen",
-        "Starts a fresh Linux display: Xvfb picks a free X display and the app picks free loopback ports for x11vnc and noVNC, so nothing is hardcoded. It stays up until display.stop or the container ends, so GUI apps launched with the returned DISPLAY keep running when the window closes. Returns `id` (use this in every other display tool), the X display, the port and the URL.",
+        "Starts a fresh Linux display: Xvfb picks a free X display and the app picks a free loopback VNC port for x11vnc, so nothing is hardcoded. It stays up until display.stop or the container ends, so GUI apps launched with the returned DISPLAY keep running when the viewer closes. Returns `id` (use this in every other display tool), the X display, the VNC port and the vnc:// URL for AVNC.",
         objectSchema(JSONObject()),
     ) { _, _ ->
         val (backend, root) = displayBackend()
         val started = DisplayServer.start(backend, container.paths, root)
         JSONObject()
             .put("id", started.id)
-            .put("port", started.port)
             .put("display", ":${started.display}")
             .put("vnc", started.vnc)
-            .put("url", DisplayServer.url(started.port))
+            .put("url", DisplayServer.url(started.vnc))
             .put("open", "display.open with id ${started.id}, or the user opens it in Sessions")
     }
 
@@ -600,25 +632,23 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         "display.stop",
         "display",
         "Stop a Linux screen",
-        "Ends a display: its noVNC web server, x11vnc, the Xvfb screen, and every GUI program running on it. Pass `id` from display.start/status (or `port`). The container itself keeps running.",
+        "Ends a display: its x11vnc, the Xvfb screen, and every GUI program running on it. Pass `id` from display.start/status. The container itself keeps running.",
         objectSchema(
-            JSONObject()
-                .put("id", stringProperty("Display id from display.start or display.status."))
-                .put("port", integerProperty("Web port, if you don't have the id.")),
+            JSONObject().put("id", stringProperty("Display id from display.start or display.status.")),
         ),
         destructive = true,
     ) { args, _ ->
         val state = resolveDisplay(args)
         val (backend, root) = displayBackend()
         DisplayServer.stop(backend, container.paths, root, state.id)
-        JSONObject().put("stopped", state.id).put("port", state.port)
+        JSONObject().put("stopped", state.id).put("vnc", state.vnc)
     }
 
     add(
         "display.status",
         "display",
         "List running displays",
-        "Which displays are really up right now, with the id to use and the URL to open each. A display counts only when its Xvfb screen, x11vnc listener and websockify server are all alive; one with only some of them is listed under `stale` with the failed parts. An empty list means no display is running; start one with display.start.",
+        "Which displays are really up right now, with the id to use and the vnc:// URL AVNC opens. A display counts only when its Xvfb screen and x11vnc listener are alive; one with only some of them is listed under `stale` with the failed parts. An empty list means no display is running; start one with display.start.",
         objectSchema(JSONObject()),
         readOnly = true,
     ) { _, _ ->
@@ -627,10 +657,17 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         val ready = displays.filter { it.ready }
         JSONObject()
             .put("ids", JSONArray(ready.map { it.id }))
-            .put("ports", JSONArray(ready.map { it.port }))
-            .put("urls", JSONArray(ready.map { DisplayServer.url(it.port) }))
+            .put("vnc", JSONArray(ready.map { it.vnc }))
+            .put("urls", JSONArray(ready.map { DisplayServer.url(it.vnc) }))
             .put("displays", JSONArray(displays.map { it.json() }))
             .put("stale", JSONArray(displays.filter { it.stale }.map { it.json() }))
+            .put(
+                "viewer",
+                JSONObject()
+                    .put("package", com.daryan.tessera.DisplayViewer.PACKAGE)
+                    .put("installed", com.daryan.tessera.DisplayViewer.installed(context))
+                    .put("version", com.daryan.tessera.DisplayViewer.version(context) ?: JSONObject.NULL),
+            )
     }
 
     add(
@@ -1544,763 +1581,63 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         bridge.launch(launch)
     }
 
-    // ---- web UIs --------------------------------------------------------------------------
-
-    /** The tab a tool means: the one it named, or the active one. */
-    suspend fun webSurface(args: JSONObject): com.daryan.tessera.browser.WebBrowser.Surface =
-        com.daryan.tessera.browser.WebBrowser.surface(args.optionalString("tab")?.takeIf { it.isNotBlank() })
-
-    /** Waits for a tab the activity is still creating; a null [id] means it was the first. */
-    suspend fun webOpened(id: String?): com.daryan.tessera.browser.WebBrowser.Surface {
-        if (id != null) return com.daryan.tessera.browser.WebBrowser.awaitSurface(id)
-        val deadline = System.currentTimeMillis() + 6_000
-        while (!com.daryan.tessera.browser.WebBrowser.isOpen() && System.currentTimeMillis() < deadline) {
-            kotlinx.coroutines.delay(80)
-        }
-        if (!com.daryan.tessera.browser.WebBrowser.isOpen()) throw IllegalStateException("The browser screen didn't open")
-        return com.daryan.tessera.browser.WebBrowser.surface()
-    }
-
-    fun tabProperty(builder: JSONObject): JSONObject =
-        builder.put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))
-
-    /** X11 keysyms for the names a person would use; a single character is its own keysym. */
-    fun keysym(name: String): Int {
-        val key = name.trim().lowercase()
-        val named = when (key) {
-            "enter", "return" -> 0xFF0D
-            "tab" -> 0xFF09
-            "escape", "esc" -> 0xFF1B
-            "backspace" -> 0xFF08
-            "delete", "del" -> 0xFFFF
-            "space" -> 0x20
-            "left" -> 0xFF51
-            "up" -> 0xFF52
-            "right" -> 0xFF53
-            "down" -> 0xFF54
-            "home" -> 0xFF50
-            "end" -> 0xFF57
-            "pageup", "page_up" -> 0xFF55
-            "pagedown", "page_down" -> 0xFF56
-            "insert" -> 0xFF63
-            else -> null
-        }
-        return named ?: key.singleOrNull()?.code
-            ?: throw IllegalArgumentException("Unknown key '$name'; use a character or one of enter, tab, esc, backspace, delete, space, arrows, home, end, pageup, pagedown")
-    }
+    // ---- pages in the phone's browser -----------------------------------------------------
 
     add(
         "web.list",
         "web",
         "List web UIs",
-        "Loopback ports running apps are listening on, with the URL each one's web page is at. Ports are random per run, so ask here instead of assuming one.",
+        "Loopback ports running apps are listening on, with the URL each one's web page is at. Ports are random per run, so ask here instead of assuming one. Open one with web.open; it goes to the phone's browser.",
         objectSchema(JSONObject()),
         readOnly = true,
     ) { _, _ ->
         JSONArray().also { out ->
-            container.sessions.sessions.value.filter { it.running && it.app.permissions.network }.forEach { s ->
-                val ports = runCatching { WebPorts.forSession(s.session.id, s.pid, WebPorts.suFor(s.backend)) }.getOrDefault(emptyList())
+            container.sessions.sessions.value.filter { it.running && it.app.permissions.network }.forEach { session ->
+                val ports = runCatching {
+                    WebPorts.forSession(session.session.id, session.pid, WebPorts.suFor(session.backend))
+                }.getOrDefault(emptyList())
                 if (ports.isEmpty()) return@forEach
-                val path = s.app.web?.path?.takeIf { it.isNotBlank() } ?: "/"
-                val suffix = if (path.startsWith("/")) path else "/$path"
                 out.put(
                     JSONObject()
-                        .put("session", s.session.id)
-                        .put("app", s.app.name)
-                        .put("appId", s.app.id)
+                        .put("session", session.session.id)
+                        .put("app", session.app.name)
+                        .put("appId", session.app.id)
                         .put("ports", JSONArray(ports))
-                        .put("urls", JSONArray(ports.map { "http://127.0.0.1:$it$suffix" })),
+                        .put("urls", JSONArray(ports.map { WebLinks.loopback(session.app, it) })),
                 )
             }
         }
     }
 
     add(
-        "web.tabs",
-        "web",
-        "List open tabs",
-        "The tabs in the browser window: a web UI or a Linux display each, with the id every other web.* tool takes. The active one is what the user sees.",
-        objectSchema(JSONObject()),
-        readOnly = true,
-    ) { _, _ ->
-        val tabs = JSONArray()
-        com.daryan.tessera.browser.WebBrowser.all().forEach { surface ->
-            tabs.put(
-                JSONObject()
-                    .put("id", surface.id)
-                    .put("kind", surface.kind)
-                    .put("title", surface.title())
-                    .put("url", com.daryan.tessera.browser.WebBrowser.onView(surface) { it.view.url })
-                    .put("active", surface.id == com.daryan.tessera.browser.WebBrowser.activeId())
-                    .put("zoom", runCatching { surface.zoomNow() }.getOrDefault(1f)),
-            )
-        }
-        JSONObject()
-            .put("active", com.daryan.tessera.browser.WebBrowser.activeId() ?: JSONObject.NULL)
-            .put("tabs", tabs)
-    }
-
-    add(
-        "web.history",
-        "web",
-        "Browser history",
-        "The pages Tessera's browser loaded, newest first, or clears them. The address bar shows the same list while typing.",
-        objectSchema(
-            JSONObject().put("action", stringProperty("list (default) or clear.", listOf("list", "clear"), "list")),
-        ),
-    ) { args, _ ->
-        val action = args.optString("action", "list").lowercase()
-        when (action) {
-            "list" -> JSONObject().put("history", JSONArray(com.daryan.tessera.browser.BrowserHistory.list(context)))
-            "clear" -> {
-                com.daryan.tessera.browser.BrowserHistory.clear(context)
-                JSONObject().put("ok", true).put("history", JSONArray())
-            }
-            else -> throw IllegalArgumentException("action must be list or clear")
-        }
-    }
-
-    add(
         "web.open",
         "web",
-        "Open an app's web UI",
-        "Shows a running app's web page in a new tab. Without a port, uses the first loopback port the app is listening on.",
+        "Open a page in the phone's browser",
+        "Opens a URL in whatever browser the phone uses, or a running app's loopback web UI with id (a session or app id) and an optional port. Tessera has no browser of its own, so nothing here can be driven afterwards: for a page an agent must read or click, use the camoufox MCP server.",
         objectSchema(
             JSONObject()
-                .put("id", stringProperty("Session id from sessions.list, or app id. Defaults to the only running app with a web UI."))
+                .put("url", stringProperty("Full http(s) URL. Omit to use a running app's loopback URL."))
+                .put("id", stringProperty("Session id from sessions.list, or app id, for a loopback URL."))
                 .put("port", integerProperty("Loopback port, when more than one is listening.", 0)),
         ),
     ) { args, _ ->
-        val id = args.optionalString("id")
-        val candidates = container.sessions.sessions.value.filter { it.running && it.app.permissions.network }
-        val session = (id?.let { key -> candidates.firstOrNull { it.session.id == key || it.app.id == key } })
-            ?: candidates.singleOrNull()
-            ?: throw IllegalArgumentException("Name the session or app id; call web.list")
-        val ports = runCatching { WebPorts.forSession(session.session.id, session.pid, WebPorts.suFor(session.backend)) }.getOrDefault(emptyList())
-        val port = args.optInt("port", 0).takeIf { it > 0 }
-            ?: ports.firstOrNull()
-            ?: throw IllegalArgumentException("${session.app.name} isn't listening on a loopback port yet")
-        val path = session.app.web?.path?.takeIf { it.isNotBlank() } ?: "/"
-        val url = "http://127.0.0.1:$port" + if (path.startsWith("/")) path else "/$path"
-        val tab = com.daryan.tessera.browser.WebSurfaceActivity.openWeb(
-            context,
-            url,
-            session.app.name,
-            session.app.web?.username?.takeIf { it.isNotBlank() },
-            session.app.web?.password?.takeIf { it.isNotBlank() },
-        )
-        val surface = webOpened(tab)
-        JSONObject().put("ok", true).put("tab", surface.id).put("url", url)
-    }
-
-    add(
-        "web.new",
-        "web",
-        "Open a tab",
-        "Adds a tab to the browser window and loads a URL in it, or leaves it blank. Use this to keep a harness UI open while another tab drives a different one.",
-        objectSchema(
-            JSONObject()
-                .put("url", stringProperty("Full http(s) URL; omit for a blank tab."))
-                .put("title", stringProperty("Tab title until the page sets one."))
-                .put("wait", booleanProperty("Wait for the page to finish loading (default true).", true)),
-        ),
-    ) { args, _ ->
-        val url = args.optionalString("url")?.takeIf { it.isNotBlank() } ?: "about:blank"
-        val tab = com.daryan.tessera.browser.WebSurfaceActivity.openWeb(
-            context,
-            url,
-            args.optionalString("title") ?: "New tab",
-        )
-        val surface = webOpened(tab)
-        if (url != "about:blank" && args.optBoolean("wait", true)) {
-            com.daryan.tessera.browser.WebBrowser.awaitReady(surface)
-        }
-        browserState(surface.id)
-    }
-
-    add(
-        "web.navigate",
-        "web",
-        "Open a URL in Tessera's browser",
-        "Shows a page in the in-app browser, opening the screen if it isn't up. With id (a session or app id) and an optional port, it builds the app's loopback URL instead. Waits for the page by default.",
-        tabProperty(
-            objectSchema(
-                JSONObject()
-                    .put("url", stringProperty("Full http(s) URL. Omit to use a running app's loopback URL."))
-                    .put("id", stringProperty("Session id from sessions.list, or app id, for a loopback URL."))
-                    .put("port", integerProperty("Loopback port, when more than one is listening.", 0))
-                    .put("newTab", booleanProperty("Open in a new tab instead of the chosen one.", false))
-                    .put("wait", booleanProperty("Wait for the page to finish loading (default true).", true)),
-            ),
-        ),
-    ) { args, _ ->
         val direct = args.optionalString("url")?.takeIf { it.isNotBlank() }
-        val target = direct ?: run {
+        val url = direct ?: run {
             val id = args.optionalString("id")
             val candidates = container.sessions.sessions.value.filter { it.running && it.app.permissions.network }
             val session = (id?.let { key -> candidates.firstOrNull { it.session.id == key || it.app.id == key } })
                 ?: candidates.singleOrNull()
                 ?: throw IllegalArgumentException("Pass a url, or name a running session/app id; call web.list")
-            val ports = runCatching { WebPorts.forSession(session.session.id, session.pid, WebPorts.suFor(session.backend)) }.getOrDefault(emptyList())
+            val ports = runCatching {
+                WebPorts.forSession(session.session.id, session.pid, WebPorts.suFor(session.backend))
+            }.getOrDefault(emptyList())
             val port = args.optInt("port", 0).takeIf { it > 0 }
                 ?: ports.firstOrNull()
                 ?: throw IllegalArgumentException("${session.app.name} isn't listening on a loopback port yet")
-            val path = session.app.web?.path?.takeIf { it.isNotBlank() } ?: "/"
-            "http://127.0.0.1:$port" + if (path.startsWith("/")) path else "/$path"
+            WebLinks.loopback(session.app, port)
         }
-        val wait = args.optBoolean("wait", true)
-        val fresh = args.optBoolean("newTab", false) || !com.daryan.tessera.browser.WebBrowser.isOpen()
-        if (fresh) {
-            val tab = com.daryan.tessera.browser.WebSurfaceActivity.openWeb(context, target, "Web")
-            val surface = webOpened(tab)
-            // The new screen already loads this URL; don't load it twice.
-            if (wait) com.daryan.tessera.browser.WebBrowser.awaitReady(surface)
-            return@add browserState(surface.id)
-        }
-        val surface = webSurface(args)
-        val before = com.daryan.tessera.browser.WebBrowser.onView(surface) { s ->
-            if (s.view.url == target) s.view.reload() else s.view.loadUrl(target)
-            s.loads
-        }
-        if (wait) com.daryan.tessera.browser.WebBrowser.awaitLoad(surface, before)
-        browserState(surface.id)
-    }
-
-    add(
-        "web.select",
-        "web",
-        "Switch tab",
-        "Makes a tab the visible one, so the user sees what the agent is driving.",
-        objectSchema(
-            JSONObject().put("tab", stringProperty("Tab id from web.tabs.")),
-            required = listOf("tab"),
-        ),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        surface.activate()
-        com.daryan.tessera.browser.WebBrowser.activate(surface.id)
-        kotlinx.coroutines.delay(80)
-        browserState(surface.id)
-    }
-
-    add(
-        "web.state",
-        "web",
-        "Read the browser",
-        "The tab's URL, title, load state, scroll position, zoom and whether back/forward are possible.",
-        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
-        readOnly = true,
-    ) { args, _ -> browserState(args.optionalString("tab")) }
-
-    add(
-        "web.back",
-        "web",
-        "Go back",
-        "Steps back through the tab's history and waits for the page.",
-        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val before = com.daryan.tessera.browser.WebBrowser.onView(surface) { s ->
-            if (!s.view.canGoBack()) throw IllegalStateException("Already at the first page")
-            s.view.goBack()
-            s.loads
-        }
-        com.daryan.tessera.browser.WebBrowser.awaitLoad(surface, before)
-        browserState(surface.id)
-    }
-
-    add(
-        "web.forward",
-        "web",
-        "Go forward",
-        "Steps forward through the tab's history and waits for the page.",
-        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val before = com.daryan.tessera.browser.WebBrowser.onView(surface) { s ->
-            if (!s.view.canGoForward()) throw IllegalStateException("Already at the last page")
-            s.view.goForward()
-            s.loads
-        }
-        com.daryan.tessera.browser.WebBrowser.awaitLoad(surface, before)
-        browserState(surface.id)
-    }
-
-    add(
-        "web.reload",
-        "web",
-        "Reload the page",
-        "Reloads the tab's page and waits for it.",
-        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val before = com.daryan.tessera.browser.WebBrowser.onView(surface) { s ->
-            s.view.reload()
-            s.loads
-        }
-        com.daryan.tessera.browser.WebBrowser.awaitLoad(surface, before)
-        browserState(surface.id)
-    }
-
-    add(
-        "web.stop",
-        "web",
-        "Stop loading",
-        "Stops the page that is loading.",
-        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        com.daryan.tessera.browser.WebBrowser.onView(surface) { it.view.stopLoading() }
-        browserState(surface.id)
-    }
-
-    add(
-        "web.close",
-        "web",
-        "Close a tab",
-        "Closes a tab, or the browser window when it was the last one. The app whose page it showed keeps running.",
-        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val id = surface.id
-        val remaining = com.daryan.tessera.browser.WebBrowser.all().count { it.id != id }
-        surface.close()
-        if (remaining == 0) {
-            JSONObject().put("closed", id).put("open", false)
-        } else {
-            kotlinx.coroutines.delay(150)
-            browserState()
-        }
-    }
-
-    add(
-        "web.zoom",
-        "web",
-        "Zoom a tab",
-        "Sets a tab's zoom: `fit` returns to fit, `scale` sets the multiplier, `by` multiplies the current one. Displays zoom through noVNC's own scale, so taps still land on the right pixel and one-finger drag pans when zoomed; web pages use the page zoom.",
-        objectSchema(
-            JSONObject()
-                .put("fit", booleanProperty("Reset to fit (1×).", false))
-                .put("scale", numberProperty("Zoom multiplier relative to fit; 1 is fit, 2 is twice as large."))
-                .put("by", numberProperty("Multiply the current zoom, e.g. 1.25 for one step in."))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-        ),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val scale = args.optDouble("scale", Double.NaN).takeIf { !it.isNaN() }?.toFloat()
-        val by = args.optDouble("by", Double.NaN).takeIf { !it.isNaN() }?.toFloat()
-        val fit = args.optBoolean("fit", false)
-        if (scale == null && by == null && !fit) {
-            throw IllegalArgumentException("Pass fit, scale or by")
-        }
-        surface.zoomTo(scale, by, fit)
-        browserState(surface.id)
-    }
-
-    add(
-        "web.text",
-        "web",
-        "Read the page's text",
-        "The visible text of the page, or of the first element matching selector. Useful for reading a harness's dashboard.",
-        objectSchema(
-            JSONObject()
-                .put("selector", stringProperty("CSS selector. Defaults to the whole body."))
-                .put("maxLength", integerProperty("Truncate after this many characters (default 20000).", 20_000))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-        ),
-        readOnly = true,
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val selector = args.optionalString("selector")?.takeIf { it.isNotBlank() }
-        val max = args.optInt("maxLength", 20_000).coerceIn(1, 1_000_000)
-        val target = selector?.let { "document.querySelector(${JSONObject.quote(it)})" } ?: "document.body"
-        val js = "(() => { const e = $target; if (!e) return null; return (e.innerText ?? e.textContent ?? '').slice(0, $max); })()"
-        val text = com.daryan.tessera.browser.WebBrowser.eval(js, surface) as? String
-            ?: throw IllegalArgumentException("Nothing matches ${selector ?: "the page"}")
-        JSONObject().put("tab", surface.id).put("selector", selector ?: "body").put("text", text)
-    }
-
-    add(
-        "web.html",
-        "web",
-        "Read the page's HTML",
-        "The HTML of the page, or of the first element matching selector.",
-        objectSchema(
-            JSONObject()
-                .put("selector", stringProperty("CSS selector. Defaults to the whole document."))
-                .put("maxLength", integerProperty("Truncate after this many characters (default 200000).", 200_000))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-        ),
-        readOnly = true,
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val selector = args.optionalString("selector")?.takeIf { it.isNotBlank() }
-        val max = args.optInt("maxLength", 200_000).coerceIn(1, 2_000_000)
-        val target = selector?.let { "document.querySelector(${JSONObject.quote(it)})" } ?: "document.documentElement"
-        val js = "(() => { const e = $target; if (!e) return null; return (e.outerHTML ?? '').slice(0, $max); })()"
-        val html = com.daryan.tessera.browser.WebBrowser.eval(js, surface) as? String
-            ?: throw IllegalArgumentException("Nothing matches ${selector ?: "the page"}")
-        JSONObject().put("tab", surface.id).put("selector", selector ?: "document").put("html", html)
-    }
-
-    add(
-        "web.click",
-        "web",
-        "Click an element",
-        "Clicks the first element matching a CSS selector, scrolling it into view first.",
-        objectSchema(
-            JSONObject()
-                .put("selector", stringProperty("CSS selector, e.g. `button[type=submit]`."))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-            required = listOf("selector"),
-        ),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val selector = args.requireString("selector")
-        val js = """
-            (() => {
-              const e = document.querySelector(${JSONObject.quote(selector)});
-              if (!e) return false;
-              e.scrollIntoView({block: 'center', inline: 'center'});
-              e.click();
-              return true;
-            })()
-        """.trimIndent()
-        if (com.daryan.tessera.browser.WebBrowser.eval(js, surface) != true) {
-            throw IllegalArgumentException("Nothing matches $selector")
-        }
-        JSONObject().put("tab", surface.id).put("clicked", selector)
-    }
-
-    add(
-        "web.tap",
-        "web",
-        "Tap like a finger",
-        "Taps at view pixels (the same space as web.screenshot), or at the centre of a selector. A tap on a display clicks that point in Linux and raises the keyboard; holdMs makes it a long-press. Unlike web.click this goes through the real touch pipeline, so canvas UIs (noVNC) and gesture handlers see a human tap.",
-        objectSchema(
-            JSONObject()
-                .put("x", numberProperty("View X in pixels, with y."))
-                .put("y", numberProperty("View Y in pixels, with x."))
-                .put("selector", stringProperty("Tap an element's centre instead of x/y."))
-                .put("holdMs", integerProperty("Hold this long for a long-press (default 40).", 40))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-        ),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val x: Float
-        val y: Float
-        val selector = args.optionalString("selector")?.takeIf { it.isNotBlank() }
-        if (selector != null) {
-            val rect = com.daryan.tessera.browser.WebBrowser.eval(
-                """(() => { const e = document.querySelector(${JSONObject.quote(selector)}); if (!e) return null;
-                   const r = e.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()""",
-                surface,
-            ) as? JSONObject ?: throw IllegalArgumentException("Nothing matches $selector")
-            x = rect.optDouble("x").toFloat()
-            y = rect.optDouble("y").toFloat()
-        } else {
-            if (!args.has("x") || !args.has("y")) throw IllegalArgumentException("Pass x and y, or a selector")
-            x = args.optDouble("x", 0.0).toFloat()
-            y = args.optDouble("y", 0.0).toFloat()
-        }
-        val hold = args.optInt("holdMs", 40).coerceIn(0, 5_000).toLong()
-        com.daryan.tessera.browser.WebBrowser.tap(surface, x, y, hold)
-        JSONObject().put("tab", surface.id).put("x", x).put("y", y).put("heldMs", hold)
-    }
-
-    add(
-        "web.swipe",
-        "web",
-        "Swipe like a finger",
-        "Drags one finger between two view points. A page scrolls or drags; a display pans when zoomed and sends the drag to Linux otherwise. Use it for pull-to-refresh, sliders and canvas gestures that the selector tools cannot reach.",
-        objectSchema(
-            JSONObject()
-                .put("from_x", numberProperty("Start X in view pixels."))
-                .put("from_y", numberProperty("Start Y in view pixels."))
-                .put("to_x", numberProperty("End X in view pixels."))
-                .put("to_y", numberProperty("End Y in view pixels."))
-                .put("durationMs", integerProperty("How long the gesture takes (default 240).", 240))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-            required = listOf("from_x", "from_y", "to_x", "to_y"),
-        ),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val duration = args.optInt("durationMs", 240).coerceIn(1, 10_000).toLong()
-        com.daryan.tessera.browser.WebBrowser.swipe(
-            surface,
-            args.optDouble("from_x", 0.0).toFloat(),
-            args.optDouble("from_y", 0.0).toFloat(),
-            args.optDouble("to_x", 0.0).toFloat(),
-            args.optDouble("to_y", 0.0).toFloat(),
-            duration,
-        )
-        JSONObject().put("tab", surface.id).put("swiped", true).put("durationMs", duration)
-    }
-
-    add(
-        "web.type",
-        "web",
-        "Type like a keyboard",
-        "Types text into a selector, or into whatever is focused. On a display it sends X11 keysyms through noVNC, so a Linux app receives it exactly as from a keyboard. On a web page it focuses the element, inserts the text and fires input/change; submit presses Enter or submits the form.",
-        objectSchema(
-            JSONObject()
-                .put("selector", stringProperty("CSS selector of the input, textarea or contenteditable. Defaults to the focused element."))
-                .put("text", stringProperty("What to type."))
-                .put("submit", booleanProperty("Press Enter, or submit the form (default false).", false))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-            required = listOf("text"),
-        ),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val text = args.requireString("text")
-        val submit = args.optBoolean("submit", false)
-        if (surface.kind == "display") {
-            val typed = com.daryan.tessera.browser.WebBrowser.eval(
-                "(() => { const i = window.__tesseraInput; return i ? i.type(${JSONObject.quote(text)}) : 0; })()",
-                surface,
-            ) as? Number ?: 0
-            if (typed.toInt() != text.length) throw IllegalStateException("The display isn't ready for input yet")
-            if (submit) com.daryan.tessera.browser.WebBrowser.eval("window.__tesseraInput&&__tesseraInput.press(65293)", surface)
-            return@add JSONObject()
-                .put("tab", surface.id)
-                .put("typed", text.length)
-                .put("submitted", submit)
-        }
-        val selector = args.optionalString("selector")?.takeIf { it.isNotBlank() }
-        val target = selector?.let { "document.querySelector(${JSONObject.quote(it)})" } ?: "document.activeElement"
-        val js = """
-            (() => {
-              const e = $target;
-              if (!e || e === document.body || e === document.documentElement) return "missing";
-              e.focus();
-              const text = ${JSONObject.quote(text)};
-              if (e.isContentEditable) {
-                document.execCommand('insertText', false, text);
-                if (e.textContent !== text && !e.textContent?.includes(text)) e.textContent = text;
-              } else if (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement) {
-                const proto = e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-                const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-                if (setter) setter.call(e, text); else e.value = text;
-              } else {
-                return "missing";
-              }
-              e.dispatchEvent(new Event('input', {bubbles: true}));
-              e.dispatchEvent(new Event('change', {bubbles: true}));
-              if ($submit) {
-                if (e.form && e.form.requestSubmit) e.form.requestSubmit();
-                else e.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
-              }
-              return "typed";
-            })()
-        """.trimIndent()
-        if (com.daryan.tessera.browser.WebBrowser.eval(js, surface) != "typed") {
-            throw IllegalArgumentException(
-                if (selector != null) "Nothing matches $selector" else "Nothing is focused; pass a selector",
-            )
-        }
-        JSONObject().put("tab", surface.id).put("typed", selector ?: "focused").put("length", text.length).put("submitted", submit)
-    }
-
-    add(
-        "web.key",
-        "web",
-        "Press a key",
-        "Presses one key, as a keyboard would: a character, or enter/tab/esc/backspace/delete/space/arrows/home/end/pageup/pagedown. On a display it goes through noVNC to Linux; on a web page it reaches the focused element and types printable characters.",
-        objectSchema(
-            JSONObject()
-                .put("key", stringProperty("Key name or a single character, e.g. enter, tab, esc, a, /."))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-            required = listOf("key"),
-        ),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val name = args.requireString("key")
-        val code = keysym(name)
-        if (surface.kind == "display") {
-            val sent = com.daryan.tessera.browser.WebBrowser.eval(
-                "window.__tesseraInput&&__tesseraInput.press($code)||0",
-                surface,
-            ) as? Number ?: 0
-            if (sent.toInt() != 1) throw IllegalStateException("The display isn't ready for input yet")
-            return@add JSONObject().put("tab", surface.id).put("key", name).put("keysym", code)
-        }
-        val webKey = when (name.trim().lowercase()) {
-            "enter", "return" -> "Enter"
-            "tab" -> "Tab"
-            "escape", "esc" -> "Escape"
-            "backspace" -> "Backspace"
-            "delete", "del" -> "Delete"
-            "space" -> " "
-            "left" -> "ArrowLeft"
-            "up" -> "ArrowUp"
-            "right" -> "ArrowRight"
-            "down" -> "ArrowDown"
-            "home" -> "Home"
-            "end" -> "End"
-            "pageup", "page_up" -> "PageUp"
-            "pagedown", "page_down" -> "PageDown"
-            else -> name
-        }
-        val js = """
-            (() => {
-              const e = document.activeElement || document.body;
-              const key = ${JSONObject.quote(webKey)};
-              e.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
-              if (key.length === 1 && (e.isContentEditable || e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement)) {
-                document.execCommand('insertText', false, key);
-                e.dispatchEvent(new Event('input', {bubbles: true}));
-              }
-              e.dispatchEvent(new KeyboardEvent('keyup', {key, bubbles: true, cancelable: true}));
-              return true;
-            })()
-        """.trimIndent()
-        com.daryan.tessera.browser.WebBrowser.eval(js, surface)
-        JSONObject().put("tab", surface.id).put("key", webKey)
-    }
-
-    add(
-        "web.eval",
-        "web",
-        "Run JavaScript in the page",
-        "Evaluates JavaScript in the open page and returns its value. The escape hatch for anything the other web.* tools don't cover.",
-        objectSchema(
-            JSONObject()
-                .put("script", stringProperty("JavaScript expression or IIFE."))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-            required = listOf("script"),
-        ),
-        destructive = true,
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val value = com.daryan.tessera.browser.WebBrowser.eval(args.requireString("script"), surface)
-        JSONObject().put("tab", surface.id).put("result", value ?: JSONObject.NULL)
-    }
-
-    add(
-        "web.wait",
-        "web",
-        "Wait for an element",
-        "Waits until a CSS selector appears (or disappears, with gone=true), then returns. Fails after the timeout.",
-        objectSchema(
-            JSONObject()
-                .put("selector", stringProperty("CSS selector."))
-                .put("gone", booleanProperty("Wait for it to disappear instead.", false))
-                .put("timeoutMs", integerProperty("Give up after this long (default 10000).", 10_000))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-            required = listOf("selector"),
-        ),
-        readOnly = true,
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val selector = args.requireString("selector")
-        val gone = args.optBoolean("gone", false)
-        val timeout = args.optLong("timeoutMs", 10_000).coerceIn(100, 120_000)
-        val quoted = JSONObject.quote(selector)
-        val start = System.currentTimeMillis()
-        val deadline = start + timeout
-        while (System.currentTimeMillis() < deadline) {
-            val found = com.daryan.tessera.browser.WebBrowser.eval("!!document.querySelector($quoted)", surface) == true
-            if (found != gone) return@add JSONObject()
-                .put("tab", surface.id)
-                .put("selector", selector)
-                .put("gone", gone)
-                .put("waitedMs", System.currentTimeMillis() - start)
-            kotlinx.coroutines.delay(100)
-        }
-        throw IllegalStateException(
-            if (gone) "$selector is still there after ${timeout}ms" else "Nothing matching $selector after ${timeout}ms",
-        )
-    }
-
-    add(
-        "web.scroll",
-        "web",
-        "Scroll the page",
-        "Scrolls the page to a position, or by a delta with by=true.",
-        objectSchema(
-            JSONObject()
-                .put("x", integerProperty("Horizontal position or delta.", 0))
-                .put("y", integerProperty("Vertical position or delta.", 0))
-                .put("by", booleanProperty("Scroll by this much instead of to it.", false))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-        ),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val x = args.optInt("x", 0)
-        val y = args.optInt("y", 0)
-        val by = args.optBoolean("by", false)
-        val js = if (by) "window.scrollBy($x, $y); true" else "window.scrollTo($x, $y); true"
-        com.daryan.tessera.browser.WebBrowser.eval(js, surface)
-        browserState(surface.id)
-    }
-
-    add(
-        "web.cookies",
-        "web",
-        "Read or set cookies",
-        "Reads the browser's cookies for a URL, or sets one when `set` is passed. Harness dashboards often keep their login in a cookie.",
-        objectSchema(
-            JSONObject()
-                .put("url", stringProperty("Page URL; defaults to the open page."))
-                .put("set", stringProperty("A `name=value` cookie to set, instead of reading."))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-        ),
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val url = args.optionalString("url")?.takeIf { it.isNotBlank() }
-            ?: com.daryan.tessera.browser.WebBrowser.onView(surface) { it.view.url }
-        val set = args.optionalString("set")
-        if (set != null) {
-            android.webkit.CookieManager.getInstance().setCookie(url, set)
-            android.webkit.CookieManager.getInstance().flush()
-            JSONObject().put("url", url).put("set", true)
-        } else {
-            JSONObject().put("url", url).put("cookies", android.webkit.CookieManager.getInstance().getCookie(url) ?: "")
-        }
-    }
-
-    add(
-        "web.console",
-        "web",
-        "Read the page's console",
-        "Messages the page logged (console.log and friends), newest last. Set clear=true to empty the buffer after reading.",
-        objectSchema(
-            JSONObject()
-                .put("clear", booleanProperty("Empty the buffer after reading.", false))
-                .put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab.")),
-        ),
-        readOnly = true,
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val lines = surface.consoleLines()
-        if (args.optBoolean("clear", false)) surface.clearConsole()
-        JSONObject().put("tab", surface.id).put("count", lines.size).put("lines", JSONArray(lines))
-    }
-
-    add(
-        "web.screenshot",
-        "web",
-        "Screenshot the browser",
-        "Saves a PNG of the visible page into Tessera's diagnostics folder and returns its path, so the agent can look at the UI it is driving.",
-        objectSchema(JSONObject().put("tab", stringProperty("Tab id from web.tabs; defaults to the active tab."))),
-        readOnly = true,
-    ) { args, _ ->
-        val surface = webSurface(args)
-        val bitmap = com.daryan.tessera.browser.WebBrowser.screenshot(surface)
-        val file = java.io.File(bridge.container.diagnostics.dir, "web-${System.currentTimeMillis()}.png")
-        withContext(Dispatchers.IO) {
-            file.parentFile?.mkdirs()
-            file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
-        }
-        val width = bitmap.width
-        val height = bitmap.height
-        bitmap.recycle()
-        JSONObject()
-            .put("tab", surface.id)
-            .put("path", file.path)
-            .put("width", width)
-            .put("height", height)
-            .put("bytes", file.length())
+        if (!WebLinks.open(context, url)) throw IllegalStateException("No browser on this phone could open $url")
+        JSONObject().put("opened", true).put("url", WebLinks.normalized(url))
     }
 
     // ---- other Android devices ------------------------------------------------------------
@@ -2476,27 +1813,6 @@ private fun permissionsJson(p: Permissions): JSONObject = JSONObject()
 private fun settingNamespace(value: String): String =
     value.takeIf { it in setOf("system", "secure", "global") }
         ?: throw IllegalArgumentException("namespace must be system, secure or global")
-
-/** The in-app browser's state, in the shape every web.* tool returns. */
-private suspend fun browserState(tab: String? = null): JSONObject {
-    val surface = com.daryan.tessera.browser.WebBrowser.surface(tab?.takeIf { it.isNotBlank() })
-    val page = com.daryan.tessera.browser.WebBrowser.state(surface)
-    val nav = com.daryan.tessera.browser.WebBrowser.onView(surface) { it.view.canGoBack() to it.view.canGoForward() }
-    return JSONObject()
-        .put("open", true)
-        .put("tab", surface.id)
-        .put("kind", surface.kind)
-        .put("zoom", page["zoom"] ?: 1f)
-        .put("url", page["url"] ?: JSONObject.NULL)
-        .put("title", page["title"] ?: surface.title())
-        .put("ready", page["ready"] ?: JSONObject.NULL)
-        .put("canGoBack", nav.first)
-        .put("canGoForward", nav.second)
-        .put("scrollX", page["scrollX"] ?: 0)
-        .put("scrollY", page["scrollY"] ?: 0)
-        .put("width", page["width"] ?: 0)
-        .put("height", page["height"] ?: 0)
-}
 
 /** Resolves [path] and refuses anything outside the folders agents may touch. */
 private fun allowedFile(bridge: AgentBridge, path: String): File {

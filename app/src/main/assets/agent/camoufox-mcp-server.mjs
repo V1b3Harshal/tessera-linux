@@ -22,10 +22,10 @@ const MAX_TEXT = Number(process.env.CAMOUFOX_MAX_TEXT || 12000);
 const LOCALE = process.env.CAMOUFOX_LOCALE || "auto";
 
 // The visible desktop belongs to Tessera: display.start/stop/status over the
-// agent bridge (Xvfb + x11vnc + noVNC on loopback). This server only launches
-// the browser onto that screen. Tessera allocates the X display and its ports
-// at start; nothing here assumes either, and every display call carries the id
-// the bridge returned.
+// agent bridge (Xvfb + x11vnc on loopback, viewed in AVNC). This server only
+// launches the browser onto that screen. Tessera allocates the X display and
+// the VNC port at start; nothing here assumes either, and every display call
+// carries the id the bridge returned.
 const TESSERA_CLI = process.env.TESSERA_MCP || "/run/tessera/tessera-mcp";
 
 // Named stores for the opt-in session modes. Nothing below is used unless a
@@ -41,7 +41,7 @@ let browser = null;
 let page = null;
 let idleTimer = null;
 // What the running browser was launched as; null means the default behavior.
-let session = { id: null, profile: null, identity: null, identityOs: null, mode: "headless", display: null, port: null, owned: false };
+let session = { id: null, profile: null, identity: null, identityOs: null, mode: "headless", display: null, vnc: null, owned: false };
 
 function log(...a) {
   process.stderr.write(`[camoufox-mcp] ${a.join(" ")}\n`);
@@ -108,7 +108,7 @@ async function launchSession(next, mode = "headless") {
     log("session changed, closing the running browser");
     await closeBrowser();
   }
-  session = { ...next, mode, display: next.display ?? session.display, port: next.port ?? session.port };
+  session = { ...next, mode, display: next.display ?? session.display, vnc: next.vnc ?? session.vnc };
 
   const opts = { headless: mode !== "display" };
   if (mode === "display") {
@@ -188,7 +188,7 @@ async function closeAll() {
   if (wasDisplay) {
     session.mode = "headless";
     session.display = null;
-    session.port = null;
+    session.vnc = null;
     session.id = null;
     session.owned = false;
     // Stop only the display this session started. A reused screen stays up:
@@ -304,8 +304,8 @@ function describeSession() {
   ];
   if (session.profile) lines.push(`profile dir  : ${profilePath(session.profile)}`);
   if (session.identity) lines.push(`identity file: ${identityPath(session.identity)}`);
-  if (session.mode === "display" && session.port) {
-    lines.push(`view         : http://127.0.0.1:${session.port}/vnc.html?autoconnect=1&resize=scale`);
+  if (session.mode === "display" && session.vnc) {
+    lines.push(`view         : vnc://127.0.0.1:${session.vnc} in AVNC (com.gaurav.avnc)`);
   }
   return lines.join("\n");
 }
@@ -396,7 +396,7 @@ async function displayTool(args = {}) {
     await closeBrowser();
     session.mode = "headless";
     session.display = null;
-    session.port = null;
+    session.vnc = null;
     session.id = null;
     session.owned = false;
     try { return JSON.stringify(await runBridge("display.stop", { id }), null, 2); }
@@ -424,20 +424,20 @@ async function displayTool(args = {}) {
       identity: args.identity ? safeName(args.identity, "identity") : session.identity,
       identityOs: args.identity_os || session.identityOs,
       display: info.display,
-      port: info.port,
+      vnc: info.vnc,
       // Only a screen this server starts may be stopped when the browser closes.
       owned: session.id === info.id ? session.owned : !ready,
     };
     await launchSession(next, "display");
-    // Hand the screen to the user in a Tessera window.
+    // Hand the screen to AVNC, the phone's VNC viewer.
     let opened = "";
     try {
       const shown = await runBridge("display.open", { id: info.id });
-      if (shown && shown.opened) opened = `opened in a Tessera window: ${shown.url}`;
+      if (shown && shown.opened) opened = `opened in AVNC: ${shown.url}`;
     } catch (error) { log(error.message); }
     const lines = [
-      `display ${info.display} on port ${info.port}`,
-      `open on the phone: ${info.url}`,
+      `display ${info.display} on vnc://127.0.0.1:${info.vnc}`,
+      `viewer: AVNC (com.gaurav.avnc); display.install opens its store page if missing`,
       ...(opened ? [opened] : []),
     ];
     if (args.url) {
@@ -568,7 +568,7 @@ const TOOLS = [
   {
     name: "browser_display",
     description:
-      "Put the browser on Tessera's visible Linux display and open it in a Tessera window. The screen is Xvfb + x11vnc + noVNC on 127.0.0.1, loopback only; Tessera picks its display and ports. Use it when a human needs to watch, take over, or log in by hand. The display keeps running when the window closes; stop it with action=stop or browser_close. The browser continues headless with the same profile afterwards.",
+      "Put the browser on Tessera's visible Linux display and open it in AVNC, the phone's VNC viewer. The screen is Xvfb + x11vnc on 127.0.0.1, loopback only; Tessera picks its display and VNC port. Use it when a human needs to watch, take over, or log in by hand. AVNC is com.gaurav.avnc; if it isn't installed, Tessera's display.viewer says so and display.install opens its store page. The display keeps running when AVNC closes; stop it with action=stop or browser_close. The browser continues headless with the same profile afterwards.",
     inputSchema: {
       type: "object",
       properties: {

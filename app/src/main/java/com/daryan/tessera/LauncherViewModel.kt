@@ -877,15 +877,15 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** A display being started or stopped from Sessions; its buttons stay disabled meanwhile. */
-    data class DisplayWork(val starting: Boolean = false, val stoppingPort: Int? = null)
+    /** A display being stopped from Sessions; its button stays disabled meanwhile. */
+    data class DisplayWork(val starting: Boolean = false, val stopping: String? = null)
 
     private val _displayWork = MutableStateFlow(DisplayWork())
     val displayWork: StateFlow<DisplayWork> = _displayWork
 
-    /** Starts a fresh Linux screen; the viewer window is opened from Sessions once it answers. */
+    /** Starts a fresh Linux screen; the viewer is AVNC, opened from Sessions once it answers. */
     fun startDisplay() {
-        if (_displayWork.value.starting || _displayWork.value.stoppingPort != null) return
+        if (_displayWork.value.starting || _displayWork.value.stopping != null) return
         val engine = filesEngine(_status.value, _mode.value)
         val backend = engine.backend ?: run {
             _messages.trySend(engine.blocker ?: "Linux isn't ready")
@@ -898,32 +898,35 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             }
             _displayWork.value = _displayWork.value.copy(starting = false)
             result.fold(
-                onSuccess = { _messages.send("Display ${it.port} is ready") },
+                onSuccess = { _messages.send("Screen :${it.display} is ready") },
                 onFailure = { _messages.send(it.message ?: "The display didn't start") },
             )
         }
     }
 
-    /** Ends the display on [port] for good, and whatever app was running on that screen. */
-    fun stopDisplay(port: Int) {
-        if (_displayWork.value.starting || _displayWork.value.stoppingPort != null) return
+    /** Ends display [id] for good, and whatever app was running on that screen. */
+    fun stopDisplay(id: String) {
+        if (_displayWork.value.starting || _displayWork.value.stopping != null) return
         val engine = filesEngine(_status.value, _mode.value)
         val backend = engine.backend ?: run {
             _messages.trySend(engine.blocker ?: "Linux isn't ready")
             return
         }
         viewModelScope.launch {
-            _displayWork.value = _displayWork.value.copy(stoppingPort = port)
+            _displayWork.value = _displayWork.value.copy(stopping = id)
             val result = runCatching {
-                DisplayServer.stop(backend, container.paths, root = _mode.value != BackendMode.PROOT, port = port)
+                DisplayServer.stop(backend, container.paths, root = _mode.value != BackendMode.PROOT, id = id)
             }
-            _displayWork.value = _displayWork.value.copy(stoppingPort = null)
+            _displayWork.value = _displayWork.value.copy(stopping = null)
             result.fold(
-                onSuccess = { _messages.send("Display $port ended") },
+                onSuccess = { _messages.send("Screen ended") },
                 onFailure = { _messages.send(it.message ?: "The display didn't stop") },
             )
         }
     }
+
+    /** The screens running now, for Sessions, from their VNC listeners; no guest shell. */
+    fun displays(): List<DisplayServer.State> = DisplayServer.localStatus(container.paths)
 
     /** A backup or a restore of the Linux system under way: which, and how much of the file is through. */
     data class BackupProgress(val restoring: Boolean, val bytes: Long)
@@ -1650,7 +1653,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Runs a command whose work is a local web UI: the session starts in the background like any
      * terminal, and [onReady] gets the loopback URL once the server answers. Tapping the tile then
-     * lands in a browser tab instead of a terminal, the same as running it on a PC.
+     * opens that page in the phone's browser instead of a terminal, the same as on a PC.
      */
     fun launchWeb(app: PermissionManifest, onReady: (String) -> Unit) {
         // A shortcut's own command is the server; a separate start command wins when it has one.

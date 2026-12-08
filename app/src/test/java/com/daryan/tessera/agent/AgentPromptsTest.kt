@@ -26,7 +26,16 @@ class AgentPromptsTest {
         val text = AgentPrompts.all().first { it.name == "give-me-a-screen" }.text(mapOf("app" to "xterm"))
         assertTrue("xterm" in text)
         assertTrue("display.start" in text)
+        assertTrue("display.open" in text)
+        assertTrue("AVNC" in text)
         assertTrue("display.input" in text)
+    }
+
+    @Test fun `the page prompt points at the phone browser and camoufox`() {
+        val text = AgentPrompts.all().first { it.name == "show-a-page" }.text(emptyMap())
+        assertTrue("web.open" in text)
+        assertTrue("camoufox" in text)
+        assertTrue("no browser of its own" in text)
     }
 
     @Test fun `prompt names are unique`() {

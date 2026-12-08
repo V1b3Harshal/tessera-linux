@@ -66,11 +66,11 @@ internal object AgentPrompts {
             """
             Give $app a screen on this phone. Displays are on demand: never assume a port or a display number.
 
-            1. Call display.start. Keep the returned id and DISPLAY; the port is only for the URL.
+            1. Call display.start. Keep the returned id and DISPLAY; the VNC port and vnc:// URL are for the viewer.
             2. Run $app with DISPLAY set to that value, inside the container (a session terminal or files shell).
-            3. Call display.open with the id so the user can see it, and tell them it is on screen.
+            3. Call display.open with the id: it hands the screen to AVNC, the phone's VNC viewer. If AVNC is missing, display.viewer says so and display.install opens its store page; tell the user to install it once.
             4. If the user asks you to operate it, call display.input with the same id: action=tap with x/y, action=type with text, action=key with a combination, action=scroll, or action=drag. If xdotool is missing, call tessera.repair with packages=true.
-            5. When done, call display.stop with the id. Closing the window does not stop the screen; stopping the screen ends the app on it.
+            5. When done, call display.stop with the id. Closing AVNC does not stop the screen; stopping the screen ends the app on it.
             """.trimIndent()
         },
         Prompt(
@@ -89,18 +89,16 @@ internal object AgentPrompts {
             """.trimIndent()
         },
         Prompt(
-            "browse-this-phone",
-            "Browse and drive a page",
-            "Open a web app or a Linux display as a tab, read it, and touch it like a person would.",
-        ) { args ->
+            "show-a-page",
+            "Show or drive a web page",
+            "Open a local UI in the phone's browser for the user, or drive a real page with Camoufox when the agent must read or click it.",
+        ) {
             """
-            Drive a browser tab on this phone through Tessera's unified browser.
+            Tessera has no browser of its own. Decide who the page is for.
 
-            1. tessera.info, then web.tabs to see what is open; web.open opens a URL from a shortcut or the address bar, web.new adds another tab.
-            2. Use web.state and web.text first: they are cheap and say what the page is. web.html when you need structure, web.screenshot when layout matters.
-            3. Act with web.tap (x/y in page coordinates), web.type, web.key, web.scroll and web.swipe; web.click by selector when the page has stable markup. Displays (noVNC) take the same tap/swipe/type calls.
-            4. web.wait after an action that loads, then read again instead of assuming it worked. Keep the tab id from web.tabs for every call; web.select raises one.
-            5. web.close when finished; closing the last tab ends the browser. A Linux display tab can close while its server keeps running.
+            1. For the user: web.list finds the loopback ports running apps listen on (never assume one), and web.open opens that UI or any URL in the phone's own browser. Nothing there can be driven afterwards, so do not promise to click it.
+            2. For yourself: use the camoufox MCP server, not Tessera. Its browser tools navigate, read the page and click like a person; a Linux display is only for GUI programs, shown in AVNC with display.start and display.open.
+            3. If camoufox isn't installed, say so and offer to install it; do not fall back to screenshots of the user's browser.
             """.trimIndent()
         },
         Prompt(
@@ -113,8 +111,8 @@ internal object AgentPrompts {
 
             1. tessera.info for the backend and privilege state; tessera.doctor if anything looks off.
             2. display.start, then launch the program with the returned DISPLAY.
-            3. display.open with the id so the user can watch; keep the id for every later call.
-            4. Observe with display.status (ready means Xvfb, x11vnc and websockify are all alive) and act with display.input. Prefer keyboard shortcuts over pixel hunting; tap only at coordinates you can justify.
+            3. display.open with the id hands the screen to AVNC so the user can watch; keep the id for every later call. display.viewer checks whether AVNC is installed.
+            4. Observe with display.status (ready means Xvfb and x11vnc are both alive) and act with display.input. Prefer keyboard shortcuts over pixel hunting; tap only at coordinates you can justify.
             5. Save work with files.* on Android paths, and read results back before reporting.
             6. display.stop with the id when finished, and say what you changed.
             """.trimIndent()

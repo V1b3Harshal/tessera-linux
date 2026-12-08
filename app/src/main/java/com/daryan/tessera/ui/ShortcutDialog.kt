@@ -145,7 +145,6 @@ fun ShortcutDialog(
                         Shortcut.KIND_FOLDER to "Folder",
                         Shortcut.KIND_FILE to "File",
                         Shortcut.KIND_URL to "Web page",
-                        Shortcut.KIND_BROWSER to "Browser",
                     ).forEach { (key, label) ->
                         FilterChip(
                             selected = kind == key,
@@ -158,11 +157,6 @@ fun ShortcutDialog(
                     }
                 }
                 when (kind) {
-                    Shortcut.KIND_BROWSER -> Text(
-                        "Opens a blank tab in the browser, ready for an address.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     Shortcut.KIND_URL -> OutlinedTextField(
                         target, { target = it },
                         label = { Text("Address") },
@@ -319,7 +313,6 @@ fun ShortcutDialog(
                     )
                 },
                 enabled = name.isNotBlank() && when (kind) {
-                    Shortcut.KIND_BROWSER -> true
                     Shortcut.KIND_FOLDER, Shortcut.KIND_FILE, Shortcut.KIND_URL -> target.isNotBlank()
                     else -> command.isNotBlank()
                 },

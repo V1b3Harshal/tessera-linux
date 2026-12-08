@@ -67,9 +67,9 @@ data class Shortcut(
     val provides: String = "",
     /** A web UI this shortcut serves while it runs; null means none. */
     val web: WebUi? = null,
-    /** What a tap opens: [KIND_COMMAND], [KIND_FOLDER], [KIND_FILE], [KIND_URL] or [KIND_BROWSER]. */
+    /** What a tap opens: [KIND_COMMAND], [KIND_FOLDER], [KIND_FILE] or [KIND_URL]. */
     val kind: String = KIND_COMMAND,
-    /** The folder, file or address [kind] opens; unused by commands and the browser. */
+    /** The folder, file or address [kind] opens; unused by commands. */
     val target: String = "",
 ) {
     /** The executable a shortcut starts, when its command is one quoted absolute path. */
@@ -100,7 +100,6 @@ data class Shortcut(
                 KIND_FOLDER -> "Folder · $target"
                 KIND_FILE -> "File · $target"
                 KIND_URL -> target
-                KIND_BROWSER -> "A blank browser tab"
                 else -> command.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
             }
         },
@@ -149,13 +148,15 @@ data class Shortcut(
         const val KIND_FOLDER = "folder"
         const val KIND_FILE = "file"
         const val KIND_URL = "url"
-        const val KIND_BROWSER = "browser"
+
+        /** An older Tessera had a tile that only opened a blank in-app tab; it is a page now. */
+        const val LEGACY_KIND_BROWSER = "browser"
 
         /** The icon a new tile of [kind] starts with. */
         fun iconFor(kind: String) = when (kind) {
             KIND_FOLDER -> "folder"
             KIND_FILE -> "file"
-            KIND_URL, KIND_BROWSER -> "globe"
+            KIND_URL -> "globe"
             else -> "terminal"
         }
 
@@ -245,10 +246,14 @@ class ShortcutStore(private val file: File) {
         }
     }
 
+    /** A tile saved by the version with a built-in browser becomes a plain web page tile. */
+    private fun withoutLegacyBrowser(shortcut: Shortcut): Shortcut =
+        if (shortcut.kind == Shortcut.LEGACY_KIND_BROWSER) shortcut.copy(kind = Shortcut.KIND_URL, target = WebLinks.HOME) else shortcut
+
     private fun load(): List<Shortcut> {
         if (!file.exists()) return emptyList()
         val stored = runCatching { json.decodeFromString(SERIALIZER, file.readText()) }.getOrDefault(emptyList())
-        val kept = stored.mapNotNull(::withoutLegacyAgent)
+        val kept = stored.mapNotNull(::withoutLegacyAgent).map(::withoutLegacyBrowser)
         val refreshed = kept.map(::refreshed)
         val deduped = dedupe(refreshed)
         if (deduped != stored) {

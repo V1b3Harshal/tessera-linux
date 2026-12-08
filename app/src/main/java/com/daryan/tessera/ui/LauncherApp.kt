@@ -211,31 +211,20 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val launchApp: (PermissionManifest) -> Unit = { app ->
         val tile = if (Shortcut.isShortcut(app)) vm.shortcuts.value.firstOrNull { it.id == Shortcut.idOf(app) } else null
-        fun openTab(url: String, title: String) {
+        fun openPage(url: String) {
             openApp = null
-            com.daryan.tessera.browser.WebSurfaceActivity.openWeb(context, url, title)
+            com.daryan.tessera.WebLinks.open(context, url)
         }
-        if (app.id == "browser" || tile?.kind == Shortcut.KIND_BROWSER) {
-            openTab("about:blank", "New tab")
-        } else if (tile?.kind == Shortcut.KIND_URL && tile.target.isNotBlank()) {
-            openTab(tile.target, app.name)
+        if (tile?.kind == Shortcut.KIND_URL && tile.target.isNotBlank()) {
+            openPage(tile.target)
         } else if (tile?.kind == Shortcut.KIND_FOLDER || tile?.kind == Shortcut.KIND_FILE) {
             openApp = null
             val folder = if (tile.kind == Shortcut.KIND_FILE) tile.target.substringBeforeLast('/') else tile.target
             filesUi.goTo = Shortcut.androidFolder(folder)
             destination = Destination.Files
         } else if (Shortcut.isShortcut(app) && app.web != null) {
-            // A command that serves a local UI runs in the background; the tab is what you came for.
-            vm.launchWeb(app) { url ->
-                openApp = null
-                com.daryan.tessera.browser.WebSurfaceActivity.openWeb(
-                    context,
-                    url,
-                    app.name,
-                    app.web?.username?.takeIf { it.isNotBlank() },
-                    app.web?.password?.takeIf { it.isNotBlank() },
-                )
-            }
+            // A command that serves a local UI runs in the background; the page is what you came for.
+            vm.launchWeb(app) { url -> openPage(url) }
         } else {
             vm.launch(app) { started ->
                 openApp = null
@@ -252,17 +241,9 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
             if (started.terminal != null) TerminalActivity.open(context, started.session.id)
         }
     }
-    /** Opens [app]'s web UI at [port], on loopback. */
+    /** Opens [app]'s web UI at [port] in the phone's browser. */
     fun openWeb(app: PermissionManifest, port: Int) {
-        val path = app.web?.path?.takeIf { it.isNotBlank() } ?: "/"
-        val url = "http://127.0.0.1:$port" + if (path.startsWith("/")) path else "/$path"
-        com.daryan.tessera.browser.WebSurfaceActivity.openWeb(
-            context,
-            url,
-            app.name,
-            app.web?.username?.takeIf { it.isNotBlank() },
-            app.web?.password?.takeIf { it.isNotBlank() },
-        )
+        com.daryan.tessera.WebLinks.open(context, com.daryan.tessera.WebLinks.loopback(app, port))
     }
     // Apps granted shared-storage folders need Android's storage permission first. Launch
     // either way: if it's denied, the folder is simply empty inside the container.
@@ -319,7 +300,7 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     }
     val startApp: (PermissionManifest) -> Unit = { app ->
         val tile = if (Shortcut.isShortcut(app)) vm.shortcuts.value.firstOrNull { it.id == Shortcut.idOf(app) } else null
-        if (app.id == "browser" || (tile != null && tile.kind != Shortcut.KIND_COMMAND)) {
+        if (tile != null && tile.kind != Shortcut.KIND_COMMAND) {
             // Tiles that open a page or a folder need no Linux start and no Android permission.
             launchApp(app)
         } else {
@@ -344,10 +325,10 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         }
     }
 
-    // A tile that opens a page, a folder or the browser needs no options sheet: it just opens.
+    // A tile that opens a page or a folder needs no options sheet: it just opens.
     val openTile: (PermissionManifest) -> Unit = { app ->
         val tile = if (Shortcut.isShortcut(app)) vm.shortcuts.value.firstOrNull { it.id == Shortcut.idOf(app) } else null
-        if (app.id == "browser" || (tile != null && tile.kind != Shortcut.KIND_COMMAND)) startApp(app) else openApp = app
+        if (tile != null && tile.kind != Shortcut.KIND_COMMAND) startApp(app) else openApp = app
     }
 
     // A terminal app waiting for the folder to start in; the Files tab chooses it, with the
@@ -494,11 +475,17 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         scope.launch { snackbar.showSnackbar(if (ok) "Looking for ${missing.label}; follow it under Installs" else blocker ?: "Linux isn't ready yet") }
     }
     val running = sessions.count { it.exitCode == null }
-    // Browser tabs live in another window, so the header counts them the same way Sessions does.
-    val browserTabs by androidx.compose.runtime.produceState(0) {
-        while (true) {
-            value = com.daryan.tessera.browser.WebBrowser.all().size
-            kotlinx.coroutines.delay(1_500)
+    // Linux screens are theirs to open in AVNC; sample them only while Sessions is visible.
+    val displays by androidx.compose.runtime.produceState<List<com.daryan.tessera.container.DisplayServer.State>>(emptyList(), destination) {
+        while (destination == Destination.Sessions) {
+            value = vm.displays()
+            kotlinx.coroutines.delay(2_000)
+        }
+    }
+    val viewerInstalled by androidx.compose.runtime.produceState<Boolean?>(null, destination) {
+        while (destination == Destination.Sessions) {
+            value = com.daryan.tessera.DisplayViewer.installed(context)
+            kotlinx.coroutines.delay(2_000)
         }
     }
     val config = LocalConfiguration.current
@@ -542,9 +529,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                 actions = MenuActions(
                     terminal = closing { launchById("bash") },
                     rootShell = closing { launchById("root-shell") },
-                    browser = closing {
-                        com.daryan.tessera.browser.WebSurfaceActivity.openWeb(context, "about:blank", "New tab")
-                    },
                     mcp = setMcp,
                     shizuku = closing {
                         when (privilege?.shizuku) {
@@ -612,10 +596,10 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                             Destination.Apps -> "${mode.label} · ${apps.size} apps"
                             Destination.Files -> ""
                             Destination.Sessions -> when {
-                                running == 0 && browserTabs == 0 -> "Nothing running"
-                                running == 0 -> "$browserTabs browser ${if (browserTabs == 1) "tab" else "tabs"}"
-                                browserTabs == 0 -> "$running running"
-                                else -> "$running Linux · $browserTabs browser ${if (browserTabs == 1) "tab" else "tabs"}"
+                                running == 0 && displays.isEmpty() -> "Nothing running"
+                                running == 0 -> "${displays.size} ${if (displays.size == 1) "screen" else "screens"}"
+                                displays.isEmpty() -> "$running running"
+                                else -> "$running Linux · ${displays.size} ${if (displays.size == 1) "screen" else "screens"}"
                             }
                             Destination.Labs -> privilege?.backend?.let { "The phone's switches, through $it" }
                                 ?: "Needs Shizuku or root"
@@ -651,14 +635,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                                     text = { Text("New group tab") },
                                     leadingIcon = { Icon(Icons.Rounded.Add, null) },
                                     onClick = { addMenu = false; addingTab = true },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("New browser tab") },
-                                    leadingIcon = { Icon(LauncherIcons.Globe, null) },
-                                    onClick = {
-                                        addMenu = false
-                                        com.daryan.tessera.browser.WebSurfaceActivity.openWeb(context, "about:blank", "New tab")
-                                    },
                                 )
                             }
                         }
@@ -843,6 +819,24 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     onEndProcess = { p -> scope.launch { com.daryan.tessera.container.ProcessMonitor.end(p.pid, p.uid, monitorSu) } },
                     missingFor = vm::missingFor,
                     onInstallMissing = installMissing,
+                    displays = displays,
+                    onOpenDisplay = { state ->
+                        if (!com.daryan.tessera.DisplayViewer.open(context, state.vnc, "Tessera :${state.display}")) {
+                            com.daryan.tessera.DisplayViewer.install(context)
+                            scope.launch {
+                                snackbar.showSnackbar("Install AVNC to see this screen, then tap Open again", duration = SnackbarDuration.Long)
+                            }
+                        }
+                    },
+                    onStopDisplay = vm::stopDisplay,
+                    onNewDisplay = vm::startDisplay,
+                    displayBusy = displayWork.starting || displayWork.stopping != null,
+                    viewerInstalled = viewerInstalled,
+                    onInstallViewer = {
+                        if (!com.daryan.tessera.DisplayViewer.install(context)) {
+                            scope.launch { snackbar.showSnackbar("No store answered; search for AVNC in your app store") }
+                        }
+                    },
                 )
                 Destination.Labs -> LabsScreen(
                     padding = padding,
@@ -1322,7 +1316,7 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     vm.sessions.showWindow(runningDesktop.session.id)
                 } else startApp(app)
             },
-            onLaunchIn = if (!app.gui && app.id != "browser" &&
+            onLaunchIn = if (!app.gui &&
                 vm.shortcuts.value.firstOrNull { Shortcut.isShortcut(app) && it.id == Shortcut.idOf(app) }
                     ?.kind.let { it == null || it == Shortcut.KIND_COMMAND }
             ) ({

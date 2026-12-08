@@ -43,6 +43,26 @@
     <!-- Labs lists other apps' accessibility services and VPN clients; package visibility would
          otherwise hide them all. Narrow on purpose: these intents, not QUERY_ALL_PACKAGES. -->
     <queries>
+        <!-- Pages open in the phone's browser, and screens in AVNC. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="vnc" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_BROWSER" />
+        </intent>
+        <package android:name="com.gaurav.avnc" />
         <intent>
             <action android:name="android.accessibilityservice.AccessibilityService" />
         </intent>
@@ -92,16 +112,7 @@
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
 
-        <!-- Every web surface in one window: an app's loopback web UI, or a Linux display through
-             noVNC. Tabs let a harness UI stay open beside another; on its own task so Back returns
-             to the launcher and file uploads (a harness attaching a photo) work. -->
-        <activity
-            android:name=".browser.WebSurfaceActivity"
-            android:exported="false"
-            android:taskAffinity="com.daryan.tessera.browser"
-            android:theme="@style/Theme.Tessera"
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
+
 
         <!-- A GUI app's window: Termux:X11's tagged window plus our controls. Same document
              settings as Termux:X11's own, so each app is a separate card in Recents. -->

@@ -53,7 +53,6 @@ data class MenuStatus(
 class MenuActions(
     val terminal: () -> Unit,
     val rootShell: () -> Unit,
-    val browser: () -> Unit,
     /** Turns MCP on or off; turning it on also allows every tool. */
     val mcp: (Boolean) -> Unit,
     /** Installs, starts or allows Shizuku, whichever is next. */
@@ -69,8 +68,8 @@ class MenuActions(
 )
 
 /**
- * The hamburger menu: Linux's state, a shell, the browser, and the switches that matter day to
- * day. Everything set once lives in Settings.
+ * The hamburger menu: Linux's state, a shell, and the switches that matter day to day.
+ * Everything set once lives in Settings.
  */
 @Composable
 fun SideMenu(status: MenuStatus, actions: MenuActions) {
@@ -94,7 +93,6 @@ fun SideMenu(status: MenuStatus, actions: MenuActions) {
             Heading("Open")
             Item("Terminal", "A Linux command line", LauncherIcons.Terminal, enabled = status.blocker == null, onClick = actions.terminal)
             Item("Root shell", "For apt and changes to the system", LauncherIcons.Shield, enabled = status.blocker == null, onClick = actions.rootShell)
-            Item("Browser", "Web pages, local UIs and screens", LauncherIcons.Globe, onClick = actions.browser)
 
             Divider()
             Heading("Access")
