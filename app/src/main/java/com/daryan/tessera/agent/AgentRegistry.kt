@@ -93,6 +93,7 @@ class AgentRegistry {
         appendLine("- Tools marked destructive change the phone. Say what you will do first.")
         appendLine("- Paths in `files.*` are Android paths, not container paths.")
         appendLine("- `display.open` hands a Linux screen to AVNC; `web.open` opens a page in the phone's browser and cannot be driven afterwards. `ui.*` moves the launcher, so the user sees what you do.")
+        appendLine("- `shell.device` runs a command yourself; `shell.open` hands one to aShellYou, the phone's shell app, for the user to run, and reaches its logcat, port forwarding and AI screens. Tessera does not drive other devices: aShellYou pairs with them over OTG or wireless debugging.")
         appendLine("- The tool list can change when Tessera updates; call `tessera tools` for the live set.")
         appendLine()
         appendLine("Tool groups:")

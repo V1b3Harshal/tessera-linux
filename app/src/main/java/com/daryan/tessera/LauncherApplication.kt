@@ -213,9 +213,6 @@ class LauncherContainer(private val app: Application) {
     /** Looks for newer versions of Tessera among its releases. */
     val updates = UpdateChecker(app, scope)
 
-    /** Other Android devices this phone drives through the guest's adb. */
-    val remoteDevices by lazy { com.daryan.tessera.container.RemoteDevices(app, this) }
-
     /** Whether this run already ended what earlier runs left running in chroot mode. */
     @Volatile var chrootSwept = false
 

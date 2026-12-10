@@ -63,6 +63,8 @@
             <category android:name="android.intent.category.APP_BROWSER" />
         </intent>
         <package android:name="com.gaurav.avnc" />
+        <!-- Shell work goes to aShellYou; Labs checks its version and opens its screens. -->
+        <package android:name="in.hridayan.ashell" />
         <intent>
             <action android:name="android.accessibilityservice.AccessibilityService" />
         </intent>

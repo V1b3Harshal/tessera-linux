@@ -650,7 +650,7 @@ enum class LabFeature(val title: String, val summary: String, val icon: ImageVec
     HIDING("Hiding", "Hide developer options, debugging, accessibility and private DNS", LauncherIcons.Dark),
     LOG("Log", "The system log, as logcat writes it", LauncherIcons.Bug),
     DEVICE_INFO("Device info", "Battery, CPU, memory and the props the system reports", LauncherIcons.Phone),
-    DEVICES("Devices", "Drive another Android with adb, over wireless or USB", LauncherIcons.Usb),
+    SHELL("Shell", "ADB and root shells, OTG and wireless debugging through aShellYou", LauncherIcons.Terminal),
     ACCESSIBILITY("Accessibility", "The services the system is allowed to run", LauncherIcons.Access),
     ACTIVITIES("Activities", "Open any screen an installed app declares, or send an intent", LauncherIcons.Apps),
     POWER("Power", "Reboot, recovery, bootloader, power off", LauncherIcons.Power),

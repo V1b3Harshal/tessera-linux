@@ -119,7 +119,7 @@ fun LabsScreen(
         LabFeature.HIDING -> HidingScreen(padding, session, onBack = back)
         LabFeature.LOG -> LogScreen(padding, session, onBack = back)
         LabFeature.DEVICE_INFO -> DeviceInfoScreen(padding, session, onBack = back)
-        LabFeature.DEVICES -> DevicesScreen(padding, session, onBack = back)
+        LabFeature.SHELL -> ShellScreen(padding, session, onBack = back)
         LabFeature.ACCESSIBILITY -> AccessibilityScreen(padding, session, onBack = back)
         LabFeature.ACTIVITIES -> ActivitiesScreen(padding, session, onBack = back)
         LabFeature.POWER -> PowerScreen(padding, session, onBack = back)

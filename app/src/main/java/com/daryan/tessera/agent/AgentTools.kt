@@ -12,6 +12,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import com.daryan.tessera.BackendMode
+import com.daryan.tessera.ShellApp
 import com.daryan.tessera.Shortcut
 import com.daryan.tessera.WebLinks
 import com.daryan.tessera.carryShortcutRoot
@@ -1640,134 +1641,70 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         JSONObject().put("opened", true).put("url", WebLinks.normalized(url))
     }
 
-    // ---- other Android devices ------------------------------------------------------------
+    // ---- the shell the user drives --------------------------------------------------------
 
     add(
-        "devices.list",
-        "devices",
-        "List remote devices",
-        "Other Android devices this phone can drive with the guest's adb: saved ones, plus what adb reports connected now. Pair a wireless device once with devices.pair; its key stays in Linux.",
+        "shell.status",
+        "shell",
+        "Check the shell app",
+        "Whether aShellYou (in.hridayan.ashell) is installed, its version, and what Tessera can run by itself. aShellYou handles local ADB and root shells, OTG and wireless debugging, fastboot, logcat and port forwarding for a shell the user drives; shell.device runs a command Tessera runs itself. Read-only; shell.install opens its page.",
         objectSchema(JSONObject()),
         readOnly = true,
     ) { _, _ ->
-        val connected = container.remoteDevices.connected()
-        val state = container.remoteDevices.state.value
+        val status = Privilege.status(context, bridge.su)
         JSONObject()
-            .put("ok", connected.ok)
-            .put(
-                "devices",
-                JSONArray().also { out ->
-                    state.devices.forEach { d ->
-                        out.put(
-                            JSONObject()
-                                .put("serial", d.serial)
-                                .put("name", d.name)
-                                .put("address", d.address)
-                                .put("transport", d.transport)
-                                .put("lastSeen", d.lastSeen),
-                        )
-                    }
-                },
+            .put("app", "ashellyou")
+            .put("package", ShellApp.PACKAGE)
+            .put("installed", ShellApp.installed(context))
+            .put("version", ShellApp.version(context) ?: JSONObject.NULL)
+            .put("store", ShellApp.STORE)
+            .put("tesseraIdentity", status.backend ?: JSONObject.NULL)
+            .put("screens", JSONArray(listOf("shell", "logcat", "ports", "ai")))
+    }
+
+    add(
+        "shell.open",
+        "shell",
+        "Open a shell in aShellYou",
+        "Opens aShellYou, the phone's ADB and root shell app: its local shell, or one of its screens (shell, logcat, ports, ai). With `command`, the command is put in aShellYou's input and NOT run; the user presses run. aShellYou must be started fresh for the text to land. If aShellYou is missing, its page opens instead and the error says so.",
+        objectSchema(
+            JSONObject()
+                .put("command", stringProperty("Command to place in aShellYou's input, without running it."))
+                .put("screen", stringProperty("Which aShellYou screen: shell, logcat, ports or ai.", listOf("shell", "logcat", "ports", "ai"), "shell")),
+        ),
+    ) { args, _ ->
+        val command = args.optionalString("command")?.trim()?.takeIf { it.isNotEmpty() }
+        val screen = args.optString("screen", "shell").takeIf { it in setOf("shell", "logcat", "ports", "ai") } ?: "shell"
+        if (!ShellApp.installed(context)) {
+            ShellApp.install(context)
+            throw IllegalStateException(
+                "aShellYou (${ShellApp.PACKAGE}) isn't installed; its page is open. " +
+                    "Install it, then call shell.open again.",
             )
-            .put("default", state.default ?: JSONObject.NULL)
-            .put("adb", connected.text)
-    }
-
-    add(
-        "devices.pair",
-        "devices",
-        "Pair a wireless device",
-        "Pairs with Android's Wireless debugging using the code the other phone shows, then connects. The pairing port and the connect port are different: pass both when you have them.",
-        objectSchema(
-            JSONObject()
-                .put("host", stringProperty("The other phone's IP address."))
-                .put("pairingPort", integerProperty("Port under 'Pair device with pairing code'."))
-                .put("code", stringProperty("The six-digit pairing code."))
-                .put("connectPort", integerProperty("Port under 'Wireless debugging', when it differs from the pairing port.", 0)),
-            required = listOf("host", "pairingPort", "code"),
-        ),
-    ) { args, _ ->
-        val host = args.requireString("host")
-        val pairingPort = args.optInt("pairingPort", 0)
-        if (pairingPort !in 1..65535) throw IllegalArgumentException("pairingPort is required")
-        val code = args.requireString("code")
-        val connectPort = args.optInt("connectPort", 0)
-        val result = container.remoteDevices.pair(host, pairingPort, code, connectPort)
-        JSONObject().put("ok", result.ok).put("output", result.text)
-    }
-
-    add(
-        "devices.connect",
-        "devices",
-        "Connect to a device",
-        "Connects to a wireless device that was already paired, or reconnects one Tessera knows.",
-        objectSchema(
-            JSONObject()
-                .put("serial", stringProperty("Saved serial, host:port, or the device's IP."))
-                .put("port", integerProperty("Port, when only the IP was given.", 0)),
-            required = listOf("serial"),
-        ),
-    ) { args, _ ->
-        val serial = args.requireString("serial")
-        val port = args.optInt("port", 0)
-        val (host, resolved) = if (port > 0 && ':' !in serial) serial to port
-        else serial.substringBefore(':') to (serial.substringAfter(':', "").toIntOrNull() ?: 5555)
-        val result = container.remoteDevices.connect(host, resolved)
-        JSONObject().put("ok", result.ok).put("output", result.text)
-    }
-
-    add(
-        "devices.disconnect",
-        "devices",
-        "Disconnect a device",
-        "Ends adb's connection to a wireless device. The pairing stays, so devices.connect brings it back.",
-        objectSchema(
-            JSONObject().put("serial", stringProperty("Serial or host:port from devices.list.")),
-            required = listOf("serial"),
-        ),
-    ) { args, _ ->
-        val result = container.remoteDevices.disconnect(args.requireString("serial"))
-        JSONObject().put("ok", result.ok).put("output", result.text)
-    }
-
-    add(
-        "devices.default",
-        "devices",
-        "Choose the default device",
-        "Sets which device devices.adb uses when it doesn't name one.",
-        objectSchema(
-            JSONObject().put("serial", stringProperty("Serial from devices.list; blank clears it.")),
-        ),
-    ) { args, _ ->
-        val serial = args.optionalString("serial")
-        if (serial != null && container.remoteDevices.state.value.devices.none { it.serial == serial }) {
-            throw IllegalArgumentException("Unknown device '$serial'; call devices.list")
         }
-        container.remoteDevices.setDefault(serial)
-        JSONObject().put("ok", true).put("default", serial ?: JSONObject.NULL)
+        val opened = if (command != null) ShellApp.open(context, command) else ShellApp.openScreen(context, screen)
+        if (!opened) throw IllegalStateException("aShellYou did not open")
+        JSONObject()
+            .put("opened", true)
+            .put("app", "ashellyou")
+            .put("screen", if (command != null) "shell" else screen)
+            .put("command", command ?: JSONObject.NULL)
+            .put("prefilled", command != null)
     }
 
     add(
-        "devices.adb",
-        "devices",
-        "Run adb on a device",
-        "Runs any adb command against a remote device, e.g. [\"shell\", \"pm\", \"list\", \"packages\"]. This is as powerful as a USB cable: installing, uninstalling, reading data.",
-        objectSchema(
-            JSONObject()
-                .put("serial", stringProperty("Device serial from devices.list; defaults to the default or only device."))
-                .put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string"))
-                    .put("description", "adb arguments, without the adb binary or -s.")),
-            required = listOf("args"),
-        ),
-        destructive = true,
-    ) { args, _ ->
-        val array = args.optJSONArray("args") ?: throw IllegalArgumentException("args must be an array")
-        val argv = (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }
-        if (argv.isEmpty()) throw IllegalArgumentException("args is empty")
-        val serial = args.optionalString("serial") ?: container.remoteDevices.serial()
-        val full = if (serial != null) listOf("-s", serial) + argv else argv
-        val result = container.remoteDevices.adb(full)
-        JSONObject().put("ok", result.ok).put("output", result.text)
+        "shell.install",
+        "shell",
+        "Install the shell app",
+        "Opens aShellYou's page so the user can install it; Tessera can't install another app silently. Returns already=true when it is installed, and then shell.open can use it.",
+        objectSchema(JSONObject()),
+    ) { _, _ ->
+        val installed = ShellApp.installed(context)
+        if (!installed) ShellApp.install(context)
+        JSONObject()
+            .put("already", installed)
+            .put("package", ShellApp.PACKAGE)
+            .put("store", ShellApp.STORE)
     }
 }
 

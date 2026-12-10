@@ -117,6 +117,24 @@ internal object AgentPrompts {
             6. display.stop with the id when finished, and say what you changed.
             """.trimIndent()
         },
+        Prompt(
+            "drive-a-shell",
+            "Drive a shell",
+            "Run a command yourself when it is short and safe, or hand it to aShellYou when the user should watch, edit or run it.",
+            listOf("task" to "the command or shell task"),
+        ) { args ->
+            val task = args["task"].orEmpty().ifBlank { "the command" }
+            """
+            Run $task on this phone. Pick the owner first.
+
+            1. Call shell.status: it says whether aShellYou is installed and what identity Tessera has.
+            2. For a short command whose output you need now, call shell.device. It runs with root when su is there, otherwise with Shizuku's adb identity. Quote paths; prefer one command over a script.
+            3. For a command the user should see, approve or keep using, call shell.open with command. It opens aShellYou with the command in its input and does not run it. Start aShellYou fresh for the text to land; say that the user presses run.
+            4. For another phone or an OTG device, don't pretend Tessera drives it: call shell.open so aShellYou pairs with it over wireless debugging or USB, and let the user work there.
+            5. shell.open screen=logcat, ports or ai opens those aShellYou screens instead.
+            6. Read output back before reporting. Never call shell.device with destructive commands (rm -rf, pm uninstall, reboot) unless the user asked for exactly that.
+            """.trimIndent()
+        },
     )
 
     fun list(): JSONArray = JSONArray(all().map { prompt ->
