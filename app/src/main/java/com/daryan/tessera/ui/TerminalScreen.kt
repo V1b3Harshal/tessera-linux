@@ -3,6 +3,10 @@
 
 package com.daryan.tessera.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
@@ -29,17 +33,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -82,6 +93,7 @@ fun TerminalScreen(
     val applied = remember { mutableStateOf<TerminalStyle?>(null) }
     val modifiers = remember { Modifiers() }
     var view by remember { mutableStateOf<TerminalView?>(null) }
+    var link by remember { mutableStateOf<LinkTarget?>(null) }
     var header by rememberSaveable { mutableStateOf(true) }
     var keys by rememberSaveable { mutableStateOf(true) }
 
@@ -180,9 +192,9 @@ fun TerminalScreen(
                 // The soft keyboard is served by the frame, whose input connection is the
                 // terminal's but labelled as text (not a password field) so voice typing works.
                 val keyboard = TerminalKeyboardProxy(ctx) { term }
-                term.setTerminalViewClient(ViewClient(term, modifiers, { keyboard }) { scale ->
+                term.setTerminalViewClient(ViewClient(term, modifiers, { keyboard }, { scale ->
                     TerminalSettings.setSize(context, TerminalSettings.style.value.sizeDp * scale)
-                })
+                }, onLink = { url, x, y -> link = LinkTarget(url, x, y) }))
                 applied.value = style
                 view = term
                 keyboard.apply {
@@ -210,6 +222,37 @@ fun TerminalScreen(
             onToggle = { keys = !keys },
             onKey = { code -> view?.let { sendKey(it, code) } },
             onText = { text -> view?.let { sendText(it, text) } },
+        )
+    }
+
+    link?.let { target ->
+        LinkSheet(
+            url = target.url,
+            onOpen = {
+                com.daryan.tessera.WebLinks.open(context, target.url)
+                link = null
+            },
+            onCopy = {
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("Link", target.url))
+                link = null
+            },
+            onShare = {
+                val send = Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, target.url)
+                context.startActivity(Intent.createChooser(send, "Share link"))
+                link = null
+            },
+            onSelect = {
+                view?.let { v ->
+                    val at = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, target.x, target.y, 0)
+                    v.startTextSelectionMode(at)
+                    at.recycle()
+                }
+                link = null
+            },
+            onDismiss = { link = null },
         )
     }
 }
@@ -292,12 +335,78 @@ private fun Key(label: String, toggled: Boolean = false, onClick: () -> Unit) {
     }
 }
 
-/** Minimal TerminalViewClient: keyboard on tap, pinch to zoom, sticky modifiers. */
+/** A URL under a tap or long press, with the point that found it. */
+private data class LinkTarget(val url: String, val x: Float, val y: Float)
+
+/** A URL starting at a scheme, or www.; trailing punctuation belongs to the sentence, not it. */
+private val LINK = Regex("""(?i)\b(?:https?://|ftp://|file://|mailto:|www\.)[^\s<>"'`]+""")
+
+private fun urlIn(word: String): String? = LINK.find(word)?.value
+    ?.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"')
+    ?.takeIf { it.isNotEmpty() }
+
+/** Linux terminals' link menu: open it, copy or share the address, or select the text. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LinkSheet(
+    url: String,
+    onOpen: () -> Unit,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onSelect: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
+    ) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+            Text("Link", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(4.dp))
+            SelectionContainer {
+                Text(
+                    url,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            SheetAction("Open in browser", LauncherIcons.Globe, onOpen)
+            SheetAction("Copy link", LauncherIcons.Copy, onCopy)
+            SheetAction("Share link", Icons.Rounded.Share, onShare)
+            SheetAction("Select text", LauncherIcons.SelectAll, onSelect)
+        }
+    }
+}
+
+@Composable
+private fun SheetAction(label: String, icon: ImageVector, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(vertical = 12.dp),
+        ) {
+            Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(16.dp))
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+}
+
+/** Minimal TerminalViewClient: keyboard on tap, pinch to zoom, sticky modifiers, links. */
 private class ViewClient(
     private val view: TerminalView,
     private val modifiers: Modifiers,
     private val keyboard: () -> TerminalKeyboardProxy?,
     private val onZoom: (Float) -> Unit,
+    private val onLink: (url: String, x: Float, y: Float) -> Unit,
 ) : TerminalViewClient {
     override fun onScale(scale: Float): Float {
         if (scale < 0.9f || scale > 1.1f) {
@@ -308,9 +417,24 @@ private class ViewClient(
     }
 
     override fun onSingleTapUp(e: MotionEvent?) {
+        // With mouse tracking a tap belongs to the TUI; a long press still offers the link.
+        if (e != null && view.mEmulator?.isMouseTrackingActive == false) {
+            linkAt(e)?.let { url ->
+                onLink(url, e.x, e.y)
+                return
+            }
+        }
         val target = keyboard() ?: view
         target.requestFocus()
         view.context.getSystemService(InputMethodManager::class.java).showSoftInput(target, 0)
+    }
+
+    /** The URL on the cell under [e], including a wrapped line. */
+    private fun linkAt(e: MotionEvent): String? {
+        val emulator = view.mEmulator ?: return null
+        val point = view.getColumnAndRow(e, true)
+        val word = runCatching { emulator.screen.getWordAtLocation(point[0], point[1]) }.getOrNull()
+        return word?.let(::urlIn)
     }
 
     override fun shouldBackButtonBeMappedToEscape() = false
@@ -324,7 +448,13 @@ private class ViewClient(
     }
     override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?) = false
     override fun onKeyUp(keyCode: Int, e: KeyEvent?) = false
-    override fun onLongPress(event: MotionEvent?) = false
+    override fun onLongPress(event: MotionEvent?): Boolean {
+        val e = event ?: return false
+        val url = linkAt(e) ?: return false
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        onLink(url, e.x, e.y)
+        return true
+    }
 
     // Read once per key, then released, like Termux's extra keys.
     override fun readControlKey() = modifiers.ctrl.also { if (it) modifiers.ctrl = false }

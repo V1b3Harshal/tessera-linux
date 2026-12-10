@@ -26,11 +26,6 @@ object WebLinks {
     fun open(context: Context, url: String): Boolean =
         start(context, Intent(Intent.ACTION_VIEW, Uri.parse(normalized(url))))
 
-    /** Opens the phone's browser at home, for a tile that only wanted a tab. */
-    fun openHome(context: Context): Boolean {
-        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
-        return start(context, home) || open(context, HOME)
-    }
 
     /** A running app's loopback UI: the port plus the path its manifest declares. */
     fun loopback(app: PermissionManifest, port: Int): String {

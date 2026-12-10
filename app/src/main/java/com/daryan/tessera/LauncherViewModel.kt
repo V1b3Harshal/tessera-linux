@@ -883,8 +883,8 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     private val _displayWork = MutableStateFlow(DisplayWork())
     val displayWork: StateFlow<DisplayWork> = _displayWork
 
-    /** Starts a fresh Linux screen; the viewer is AVNC, opened from Sessions once it answers. */
-    fun startDisplay() {
+    /** Starts a fresh Linux screen, then hands it to [onReady] (Sessions opens it in AVNC). */
+    fun startDisplay(onReady: (DisplayServer.Started) -> Unit = {}) {
         if (_displayWork.value.starting || _displayWork.value.stopping != null) return
         val engine = filesEngine(_status.value, _mode.value)
         val backend = engine.backend ?: run {
@@ -898,7 +898,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             }
             _displayWork.value = _displayWork.value.copy(starting = false)
             result.fold(
-                onSuccess = { _messages.send("Screen :${it.display} is ready") },
+                onSuccess = onReady,
                 onFailure = { _messages.send(it.message ?: "The display didn't start") },
             )
         }
@@ -926,7 +926,8 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The screens running now, for Sessions, from their VNC listeners; no guest shell. */
-    fun displays(): List<DisplayServer.State> = DisplayServer.localStatus(container.paths)
+    suspend fun displays(): List<DisplayServer.State> =
+        withContext(Dispatchers.IO) { DisplayServer.localStatus(container.paths) }
 
     /** A backup or a restore of the Linux system under way: which, and how much of the file is through. */
     data class BackupProgress(val restoring: Boolean, val bytes: Long)

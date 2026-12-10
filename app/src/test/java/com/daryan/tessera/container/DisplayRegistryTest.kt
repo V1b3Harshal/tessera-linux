@@ -28,6 +28,15 @@ class DisplayRegistryTest {
         assertEquals(5900, registry.resolve("d1-100")?.vnc)
     }
 
+    @Test fun `a newer record owns a port an old leftover also claims`() {
+        val dir = tmp.newFolder("displays")
+        entry(dir, "d1-100", 0, 5900)
+        entry(dir, "d2-200", 0, 5900)
+        val registry = DisplayServer.Registry(dir)
+        assertEquals(listOf("d2-200"), registry.all().map { it.id })
+        assertNull(registry.resolve("d1-100"))
+    }
+
     @Test fun `ignores malformed and foreign files`() {
         val dir = tmp.newFolder("displays")
         entry(dir, "d1-100", 90, 5900)

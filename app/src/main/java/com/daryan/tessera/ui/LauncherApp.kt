@@ -447,6 +447,15 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
     val motion = MaterialTheme.motionScheme
 
+    /** Hands a Linux screen to AVNC; when it is missing, opens its store page instead. */
+    fun openScreen(vnc: Int, display: Int) {
+        if (com.daryan.tessera.DisplayViewer.open(context, vnc, "Tessera :$display")) return
+        com.daryan.tessera.DisplayViewer.install(context)
+        scope.launch {
+            snackbar.showSnackbar("Install AVNC to see this screen, then tap it again", duration = SnackbarDuration.Long)
+        }
+    }
+
     // Requests from the MCP bridge (ui.tab, ui.files.open, …): applied to the same state a tap
     // changes, once the launcher is the screen in front.
     LaunchedEffect(Unit) {
@@ -475,17 +484,23 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         scope.launch { snackbar.showSnackbar(if (ok) "Looking for ${missing.label}; follow it under Installs" else blocker ?: "Linux isn't ready yet") }
     }
     val running = sessions.count { it.exitCode == null }
-    // Linux screens are theirs to open in AVNC; sample them only while Sessions is visible.
-    val displays by androidx.compose.runtime.produceState<List<com.daryan.tessera.container.DisplayServer.State>>(emptyList(), destination) {
-        while (destination == Destination.Sessions) {
-            value = vm.displays()
-            kotlinx.coroutines.delay(2_000)
+    // Linux screens are theirs to open in AVNC; sample them only while Sessions is visible and
+    // the app is in front, so a launcher left in the background does no wakeups or probes.
+    val displays by androidx.compose.runtime.produceState<List<com.daryan.tessera.container.DisplayServer.State>>(
+        emptyList(), destination, displayWork.starting, displayWork.stopping, lifecycle,
+    ) {
+        if (destination != Destination.Sessions) return@produceState
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                value = vm.displays()
+                kotlinx.coroutines.delay(2_000)
+            }
         }
     }
-    val viewerInstalled by androidx.compose.runtime.produceState<Boolean?>(null, destination) {
-        while (destination == Destination.Sessions) {
+    val viewerInstalled by androidx.compose.runtime.produceState<Boolean?>(null, destination, lifecycle) {
+        if (destination != Destination.Sessions) return@produceState
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             value = com.daryan.tessera.DisplayViewer.installed(context)
-            kotlinx.coroutines.delay(2_000)
         }
     }
     val config = LocalConfiguration.current
@@ -820,17 +835,11 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     missingFor = vm::missingFor,
                     onInstallMissing = installMissing,
                     displays = displays,
-                    onOpenDisplay = { state ->
-                        if (!com.daryan.tessera.DisplayViewer.open(context, state.vnc, "Tessera :${state.display}")) {
-                            com.daryan.tessera.DisplayViewer.install(context)
-                            scope.launch {
-                                snackbar.showSnackbar("Install AVNC to see this screen, then tap Open again", duration = SnackbarDuration.Long)
-                            }
-                        }
-                    },
+                    onOpenDisplay = { state -> openScreen(state.vnc, state.display) },
                     onStopDisplay = vm::stopDisplay,
-                    onNewDisplay = vm::startDisplay,
-                    displayBusy = displayWork.starting || displayWork.stopping != null,
+                    onNewDisplay = { vm.startDisplay { started -> openScreen(started.vnc, started.display) } },
+                    displayStarting = displayWork.starting,
+                    displayStopping = displayWork.stopping,
                     viewerInstalled = viewerInstalled,
                     onInstallViewer = {
                         if (!com.daryan.tessera.DisplayViewer.install(context)) {

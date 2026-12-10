@@ -125,11 +125,13 @@ object DisplayServer {
     /**
      * The same answer from this side only: a live VNC listener means x11vnc and the X server it
      * serves are up (x11vnc exits with its display). For polling in the UI, which must not pay
-     * for a guest shell every couple of seconds. [status] is the authoritative one.
+     * for a guest shell every couple of seconds. A record whose listener is gone is reaped here,
+     * so a screen that died or was cut doesn't stay listed. [status] is the authoritative one.
      */
-    fun localStatus(paths: ContainerPaths): List<State> = registry(paths).all().map { entry ->
+    fun localStatus(paths: ContainerPaths): List<State> = registry(paths).all().mapNotNull { entry ->
         val vncUp = up(entry.vnc)
-        entry.state(vncUp = vncUp, xvfb = vncUp)
+        if (!vncUp) entry.file.delete()
+        if (vncUp) entry.state(vncUp = true, xvfb = true) else null
     }
 
     private val LIVE = Regex("""DISPLAY_XVFB (\d+) ([01])""")
@@ -289,8 +291,10 @@ object DisplayServer {
         file="$GUEST_DIR/${'$'}id"
         if [ ! -f "${'$'}file" ]; then echo "No display ${'$'}id" >&2; exit 1; fi
         read port n vnc xpid vpid wpid < "${'$'}file" 2>/dev/null
+        # Older records store 0 for the web proxy, and a 0 here would signal this shell's
+        # whole process group, so only real PIDs are killed.
         for pid in ${'$'}wpid ${'$'}vpid ${'$'}xpid; do
-          kill -TERM "${'$'}pid" 2>/dev/null
+          [ "${'$'}pid" -gt 1 ] 2>/dev/null && kill -TERM "${'$'}pid" 2>/dev/null
         done
         pkill -TERM -f "[w]ebsockify.*:${'$'}{port}( |$)" 2>/dev/null
         pkill -TERM -f "[x]11vnc -display :${'$'}{n} " 2>/dev/null
@@ -306,7 +310,7 @@ object DisplayServer {
           sleep 0.25
         done
         for pid in ${'$'}wpid ${'$'}vpid ${'$'}xpid; do
-          kill -KILL "${'$'}pid" 2>/dev/null
+          [ "${'$'}pid" -gt 1 ] 2>/dev/null && kill -KILL "${'$'}pid" 2>/dev/null
         done
         pkill -KILL -f "[w]ebsockify.*:${'$'}{port}( |$)" 2>/dev/null
         pkill -KILL -f "[x]11vnc -display :${'$'}{n} " 2>/dev/null
@@ -343,6 +347,11 @@ object DisplayServer {
                 // Old records are "web display vnc xpid vpid webpid"; the new ones keep the shape.
                 Entry(file.name, ints[1], ints[2], ints[3], ints[4], file)
             }
+            // A record a broken stop left behind can point at a port a later screen reused. The
+            // newest record owns the port; older shadows are ignored (the app may not be able to
+            // unlink them, since the guest creates them as root).
+            .sortedByDescending { it.id.substringAfter('d').substringBefore('-').toLongOrNull() ?: 0 }
+            .distinctBy { it.vnc }
 
         fun resolve(id: String): Entry? = all().firstOrNull { it.id == id }
     }

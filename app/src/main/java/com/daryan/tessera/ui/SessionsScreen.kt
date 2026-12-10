@@ -73,8 +73,10 @@ fun SessionsScreen(
     onOpenDisplay: (DisplayServer.State) -> Unit = {},
     onStopDisplay: (String) -> Unit = {},
     onNewDisplay: () -> Unit = {},
-    /** True while a display starts or ends, so the card's buttons stay disabled. */
-    displayBusy: Boolean = false,
+    /** True while a screen starts; "New screen" waits, open rows do not. */
+    displayStarting: Boolean = false,
+    /** The screen being ended, so only that row's End button waits. */
+    displayStopping: String? = null,
     /** Whether AVNC is installed; null before it is checked. */
     viewerInstalled: Boolean? = null,
     onInstallViewer: () -> Unit = {},
@@ -108,11 +110,12 @@ fun SessionsScreen(
                 modifier = Modifier.animateItem(),
             )
         }
-        if (displays.isNotEmpty() || viewerInstalled == false) {
+        if (displays.isNotEmpty()) {
             item(key = "screens") {
                 ScreenCard(
                     displays,
-                    displayBusy,
+                    displayStarting,
+                    displayStopping,
                     viewerInstalled,
                     onOpenDisplay,
                     onStopDisplay,
@@ -151,7 +154,8 @@ fun SessionsScreen(
 @Composable
 private fun ScreenCard(
     displays: List<DisplayServer.State>,
-    busy: Boolean,
+    starting: Boolean,
+    stopping: String?,
     viewerInstalled: Boolean?,
     onOpen: (DisplayServer.State) -> Unit,
     onStop: (String) -> Unit,
@@ -175,7 +179,7 @@ private fun ScreenCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.width(8.dp))
-                FilledTonalButton(onClick = onNew, enabled = !busy) { Text("New screen") }
+                FilledTonalButton(onClick = onNew, enabled = !starting && stopping == null) { Text("New screen") }
             }
             if (viewerInstalled == false) {
                 Spacer(Modifier.height(12.dp))
@@ -187,7 +191,7 @@ private fun ScreenCard(
                     Column(Modifier.padding(12.dp)) {
                         Text("AVNC shows these screens", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Install AVNC once; after that a screen opens straight in it.",
+                            "Install AVNC once; after that tapping a screen opens it straight there.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Spacer(Modifier.height(8.dp))
@@ -196,34 +200,45 @@ private fun ScreenCard(
                 }
             }
             displays.forEach { state ->
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Linux :${state.display}",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (state.ready) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
-                            maxLines = 1,
-                        )
-                        Text(
-                            when {
-                                state.ready -> "AVNC · vnc://127.0.0.1:${state.vnc}"
-                                state.stale -> "Half up: ${state.failed.joinToString()} missing"
-                                else -> "Not answering"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                    if (state.ready) {
-                        FilledTonalButton(onClick = { onOpen(state) }, enabled = !busy && viewerInstalled != false) {
-                            Text("Open")
+                Spacer(Modifier.height(8.dp))
+                val ending = stopping == state.id
+                Surface(
+                    onClick = { onOpen(state) },
+                    // A dead screen has nothing to show; End stays available to reap it.
+                    enabled = state.ready && !ending,
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Linux :${state.display}",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (state.ready) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                            )
+                            Text(
+                                when {
+                                    ending -> "Ending…"
+                                    state.ready -> "vnc://127.0.0.1:${state.vnc} · AVNC"
+                                    state.stale -> "Not answering: ${state.failed.joinToString()} missing"
+                                    else -> "Not answering"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
                         }
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    IconButton(onClick = { onStop(state.id) }, enabled = !busy) {
-                        Icon(Icons.Rounded.Close, "End screen", Modifier.size(18.dp))
+                        if (state.ready && !ending) {
+                            Icon(LauncherIcons.Globe, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        }
+                        IconButton(onClick = { onStop(state.id) }, enabled = stopping == null) {
+                            Icon(Icons.Rounded.Close, "End screen", Modifier.size(18.dp))
+                        }
                     }
                 }
             }
