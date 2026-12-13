@@ -12,7 +12,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
-import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.core.PermissionManifest
 import com.daryan.tessera.ui.customIconColors
 
 /**

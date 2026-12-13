@@ -36,15 +36,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import com.daryan.tessera.config.AptSource
-import com.daryan.tessera.config.AptSources
-import com.daryan.tessera.config.EnvironmentFile
-import com.daryan.tessera.config.HostsFile
-import com.daryan.tessera.config.HostsLine
-import com.daryan.tessera.config.RcLine
-import com.daryan.tessera.config.ResolvConf
-import com.daryan.tessera.config.ResolvLine
-import com.daryan.tessera.config.ShellRc
+import com.daryan.tessera.core.config.AptSource
+import com.daryan.tessera.core.config.AptSources
+import com.daryan.tessera.core.config.EnvironmentFile
+import com.daryan.tessera.core.config.HostsFile
+import com.daryan.tessera.core.config.HostsLine
+import com.daryan.tessera.core.config.RcLine
+import com.daryan.tessera.core.config.ResolvConf
+import com.daryan.tessera.core.config.ResolvLine
+import com.daryan.tessera.core.config.ShellRc
 import com.daryan.tessera.container.ConfigKind
 
 /**

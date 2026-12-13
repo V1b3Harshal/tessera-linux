@@ -19,6 +19,10 @@ dependencyResolutionManagement {
 
 rootProject.name = "tessera"
 include(":app")
+include(":core")
+include(":container")
+include(":labs")
+include(":agent")
 
 // Termux:X11's X server and window (our fork, see third_party/termux-x11).
 include(":lorie")

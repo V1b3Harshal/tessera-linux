@@ -12,7 +12,7 @@ Test devices: Xiaomi 13 Ultra (Android 16, Magisk root) and Samsung Galaxy S26 U
 | 1.1b | PRoot built from source | ✅ | `scripts/proot/build.sh`: static proot + loaders + talloc for arm64, armv7, x86_64. Only arm64 tested on a device |
 | 1.2 | Rootfs download and install | 🟡 | Debian 13 from Docker Hub, digest-verified, extracted through PRoot, configured (DNS, apt, user account, fake /proc, all apt components). Alpine not offered yet |
 | 1.3 | PRoot engine and mounts | ✅ | Per-app permission manifests; only granted folders and devices are bound |
-| 1.3b | Chroot engine (root) | ✅ | Private mount namespace, minimal /dev, uid 1000, job control, network namespace when network is denied (verified) |
+| 1.3b | Chroot engine (root) | ✅ | Private mount namespace, minimal /dev, apps run as the launcher's own Android uid (`APP_UID`, not Debian's 1000 by default), job control, network namespace when network is denied (verified) |
 | 1.4 | Terminal, foreground service | ✅ | Termux terminal-view, extra keys, pinch zoom; service keeps sessions and network alive in the background |
 | 1.5 | Background process limit (Android 12+) | ✅ | Setup reads the real setting (Android 14+ directly, 12–13 through su) and only warns while it's on. With root, Lift it applies the fix; without, it shows the adb command |
 

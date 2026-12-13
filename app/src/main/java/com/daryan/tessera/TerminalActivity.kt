@@ -21,6 +21,7 @@ import com.daryan.tessera.container.AppIcons
 import com.daryan.tessera.container.RunningSession
 import com.daryan.tessera.ui.TerminalScreen
 import com.daryan.tessera.ui.theme.LauncherTheme
+import com.daryan.tessera.core.BackendMode
 
 /**
  * One terminal session, on top of Tessera's own task: Back closes it and lands on the launcher,

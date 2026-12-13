@@ -3,7 +3,6 @@
 
 package com.daryan.tessera.input
 
-import com.daryan.tessera.MouseButton
 
 /**
  * Somewhere a pointer and a keyboard can go: the X server of a cast app, or a PC the phone is

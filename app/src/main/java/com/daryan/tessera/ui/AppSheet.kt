@@ -65,12 +65,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import com.daryan.tessera.CustomTab
+import com.daryan.tessera.container.CustomTab
 import com.daryan.tessera.container.Capability
 import com.daryan.tessera.container.ContainerBackend
 import com.daryan.tessera.container.Enforcement
-import com.daryan.tessera.container.PermissionManifest
-import com.daryan.tessera.container.Permissions
+import com.daryan.tessera.core.PermissionManifest
+import com.daryan.tessera.core.Permissions
 import com.daryan.tessera.container.RunningSession
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -252,8 +252,9 @@ fun AppSheet(
                 }
             }
             if (needsInstall && blocker == null) {
+                val flatpak = app.flatpak
                 Text(
-                    if (app.flatpak != null) "Installs ${app.flatpak.app} from Flathub in this engine's Linux system, in the background; follow it under Installs."
+                    if (flatpak != null) "Installs ${flatpak.app} from Flathub in this engine's Linux system, in the background; follow it under Installs."
                     else "Installs ${app.packages.joinToString()} with apt in the background; follow it under Installs.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

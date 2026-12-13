@@ -27,6 +27,7 @@ import threading
 import time
 
 GUEST_DIR = "/run/tessera"
+SESSION_DIR = "/run/tessera-session"
 SOCKET_NAME = "agent.sock"
 SHIM_NAME = "tessera-mcp"
 CLIENT_NAME = "tessera"
@@ -47,6 +48,18 @@ def candidate_sockets():
     yield os.path.join(GUEST_DIR, SOCKET_NAME)
     home = os.path.expanduser("~")
     yield os.path.join(home, ".tessera", SOCKET_NAME)
+
+
+def session_token_file(socket_path):
+    """This launch's credential: its own mount first, then beside the socket, then the old home."""
+    for path in (
+        os.path.join(SESSION_DIR, "token"),
+        os.path.join(os.path.dirname(socket_path), "token"),
+        os.path.join(os.path.expanduser("~"), ".tessera", "token"),
+    ):
+        if os.path.exists(path):
+            return path
+    return os.path.join(SESSION_DIR, "token")
 
 
 def find_socket():
@@ -90,7 +103,7 @@ class Bridge:
         self.reader = threading.Thread(target=self._read_loop, daemon=True)
         self.reader.start()
         token = ""
-        token_file = os.path.join(os.path.dirname(self.path), "token")
+        token_file = session_token_file(self.path)
         try:
             with open(token_file, "r") as handle:
                 token = handle.read().strip()

@@ -24,7 +24,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.daryan.tessera.container.ContainerBackend
 import com.daryan.tessera.container.ContainerPaths
-import com.daryan.tessera.store.DesktopEntry
+import com.daryan.tessera.core.DesktopEntry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +40,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
+import com.daryan.tessera.container.FlatpakBundleInfo
 
 enum class FileSort(val label: String) { NAME("Name"), MODIFIED("Date modified"), SIZE("Size"), TYPE("Type") }
 enum class FileView { LIST, GRID }

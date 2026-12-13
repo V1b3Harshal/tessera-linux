@@ -48,7 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.daryan.tessera.HomeWidget
 import com.daryan.tessera.WidgetKind
 import com.daryan.tessera.WidgetTarget
-import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.core.PermissionManifest
 import com.daryan.tessera.container.RunningSession
 import com.daryan.tessera.widgets.PhoneWidgets
 import com.daryan.tessera.widgets.WidgetStats
@@ -63,7 +63,7 @@ private const val STATS_EVERY_MS = 2_000L
 @Composable
 fun HomeWidgetCard(
     widget: HomeWidget,
-    running: List<RunningSession>,
+    running: androidx.compose.runtime.State<List<RunningSession>>,
     /** What its target is now; null once that's been uninstalled. */
     target: PermissionManifest?,
     editing: Boolean,
@@ -73,6 +73,8 @@ fun HomeWidgetCard(
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Read here, not at the launcher root: a widget does not need the list until it draws.
+    val runningNow by running
     var menu by remember { mutableStateOf(false) }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     Box(modifier.padding(4.dp)) {
@@ -91,8 +93,8 @@ fun HomeWidgetCard(
             Column(Modifier.padding(16.dp)) {
                 when (widget.kind) {
                     WidgetKind.APP, WidgetKind.COMMAND -> TargetContent(widget, target)
-                    WidgetKind.RUNNING -> RunningContent(running, editing, onShowSession)
-                    WidgetKind.STATS -> StatsContent(running.count { it.running })
+                    WidgetKind.RUNNING -> RunningContent(runningNow, editing, onShowSession)
+                    WidgetKind.STATS -> StatsContent(runningNow.count { it.running })
                 }
             }
         }

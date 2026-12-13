@@ -47,9 +47,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.daryan.tessera.store.JobState
-import com.daryan.tessera.store.QueueAction
-import com.daryan.tessera.store.QueueJob
+import com.daryan.tessera.container.store.JobState
+import com.daryan.tessera.container.store.QueueAction
+import com.daryan.tessera.container.store.QueueJob
 
 /** What the queue says about [job], in a few words. */
 fun QueueJob.statusText(): String = when (val s = state) {

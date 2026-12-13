@@ -30,7 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.Dp
-import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.core.PermissionManifest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 

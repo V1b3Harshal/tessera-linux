@@ -68,12 +68,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.daryan.tessera.TerminalSettings
-import com.daryan.tessera.TerminalStyle
+import com.daryan.tessera.core.TerminalSettings
+import com.daryan.tessera.core.TerminalStyle
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import com.daryan.tessera.container.RunningSession
+import com.daryan.tessera.core.WebLinks
 
 /** Full-screen interactive terminal for one session. */
 @Composable
@@ -229,7 +230,7 @@ fun TerminalScreen(
         LinkSheet(
             url = target.url,
             onOpen = {
-                com.daryan.tessera.WebLinks.open(context, target.url)
+                com.daryan.tessera.core.WebLinks.open(context, target.url)
                 link = null
             },
             onCopy = {

@@ -44,13 +44,14 @@ import androidx.compose.ui.unit.dp
 import com.daryan.tessera.container.Capability
 import com.daryan.tessera.container.ContainerBackend
 import com.daryan.tessera.container.Enforcement
-import com.daryan.tessera.container.FsGrant
-import com.daryan.tessera.container.PermissionManifest
-import com.daryan.tessera.container.Permissions
-import com.daryan.tessera.container.PhoneStorage
-import com.daryan.tessera.container.hasPhoneStorage
-import com.daryan.tessera.container.withPhoneStorage
-import com.daryan.tessera.container.withoutPhoneStorage
+import com.daryan.tessera.core.FsGrant
+import com.daryan.tessera.core.PermissionManifest
+import com.daryan.tessera.core.Permissions
+import com.daryan.tessera.core.PhoneStorage
+import com.daryan.tessera.core.hasPhoneStorage
+import com.daryan.tessera.core.withPhoneStorage
+import com.daryan.tessera.core.withoutPhoneStorage
+import com.daryan.tessera.ui.common.SwitchRow
 
 /** Android folders offered for sharing, and where each appears in the container. */
 private val SHARED_FOLDERS = listOf(
@@ -324,7 +325,11 @@ private fun FolderDialog(taken: List<String>, onDismiss: () -> Unit, onAdd: (FsG
         },
         confirmButton = {
             TextButton(
-                onClick = { onAdd(FsGrant(host.trimEnd('/').ifEmpty { "/" }, mountAt.trimEnd('/'), readOnly)) },
+                onClick = {
+                    onAdd(
+                        FsGrant(host.trimEnd('/').ifEmpty { "/" }, mountAt.trimEnd('/'), readOnly).canonical(),
+                    )
+                },
                 enabled = host.isNotBlank() && mountAt.isNotBlank() && mountAt.trimEnd('/') !in taken,
             ) { Text("Share") }
         },

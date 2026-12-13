@@ -44,7 +44,7 @@ import com.daryan.tessera.HomeIconSize
 import com.daryan.tessera.HomeLayout
 import com.daryan.tessera.HomeLayoutStore
 import com.daryan.tessera.HomeSort
-import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.core.PermissionManifest
 
 /** The home screen's settings: its grid, how it's sorted, and the apps left off it. */
 @Composable

@@ -10,7 +10,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -117,20 +117,35 @@ jobs:
           TESSERA_KEY_ALIAS: ${{ secrets.TESSERA_KEY_ALIAS }}
           TESSERA_KEY_PASSWORD: ${{ secrets.TESSERA_KEY_PASSWORD }}
         # The tests too, as the README's build line does: assembleRelease alone never compiles
-        # them, so a broken test could sit in the tree behind a green build.
-        run: ./gradlew --console=plain assembleRelease testDebugUnitTest
+        # them, so a broken test could sit in the tree behind a green build. The instrumentation
+        # APK is built as well, so android-test.yml only has to run it, not discover it.
+        # Without release secrets, build the `profile` variant (release-optimized, debug key):
+        # `assembleRelease` now fails by design when there is no real key.
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            ./gradlew --console=plain assembleRelease testDebugUnitTest lintDebug assembleDebugAndroidTest
+            echo "APK_PATH=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+          else
+            ./gradlew --console=plain assembleProfile testDebugUnitTest lintDebug assembleDebugAndroidTest
+            echo "APK_PATH=app/build/outputs/apk/profile/app-profile.apk" >> "$GITHUB_ENV"
+          fi
 
       - name: Test report
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: test-results-${{ github.ref_name }}
-          path: app/build/reports/tests/
+          path: |
+            app/build/reports/tests/
+            core/build/reports/tests/
+            container/build/reports/tests/
+            labs/build/reports/tests/
+            agent/build/reports/tests/
 
       - name: Name the APK
         run: |
           name="tessera-${GITHUB_REF_NAME//\//-}.apk"
-          cp app/build/outputs/apk/release/app-release.apk "$name"
+          cp "$APK_PATH" "$name"
           echo "APK=$name" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4

@@ -87,16 +87,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.daryan.tessera.MouseButton
-import com.daryan.tessera.ScaleRestart
-import com.daryan.tessera.BackAction
-import com.daryan.tessera.TouchMode
-import com.daryan.tessera.UsbState
+import com.daryan.tessera.input.MouseButton
+import com.daryan.tessera.x11.ScaleRestart
+import com.daryan.tessera.x11.BackAction
+import com.daryan.tessera.x11.TouchMode
+import com.daryan.tessera.x11.UsbState
 import com.daryan.tessera.X11Actions
-import com.daryan.tessera.X11Scale
+import com.daryan.tessera.core.X11Scale
 import com.daryan.tessera.container.RunningSession
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import com.daryan.tessera.core.Permissions
 
 private enum class Page { MAIN, KEYS, INPUT, SCALE, CAST, USB }
 

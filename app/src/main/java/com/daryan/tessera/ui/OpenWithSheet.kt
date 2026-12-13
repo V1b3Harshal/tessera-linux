@@ -57,16 +57,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
-import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.core.PermissionManifest
 import com.daryan.tessera.files.DebInfo
 import com.daryan.tessera.files.FileBrowser
 import com.daryan.tessera.files.FileEntry
 import com.daryan.tessera.files.OpenOptions
 import com.daryan.tessera.files.SharedIn
-import com.daryan.tessera.store.DesktopEntry
+import com.daryan.tessera.core.DesktopEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.daryan.tessera.container.FlatpakBundleInfo
 
 /** A Linux app that opens a file: its launcher entry when it has one, for the icon. */
 data class LinuxOpener(val desktopFile: String, val entry: DesktopEntry, val app: PermissionManifest?)
@@ -116,7 +117,7 @@ fun OpenWithSheet(
     onEdit: () -> Unit,
     onExtract: () -> Unit,
     onInstallDeb: (DebInfo) -> Unit,
-    onInstallFlatpak: (com.daryan.tessera.files.FlatpakBundleInfo) -> Unit,
+    onInstallFlatpak: (com.daryan.tessera.container.FlatpakBundleInfo) -> Unit,
     onInstallAppImage: () -> Unit,
     onOpenLinux: (LinuxOpener) -> Unit,
     onOpenApp: (PermissionManifest) -> Unit,

@@ -1,0 +1,345 @@
+# Tessera threat models and security inventories
+
+Status: draft, 2026-12-10. Required reading before touching the container, display, privileged or
+agent code. Sources: the v0.16.0 audit (`../TESSERA-REFACTORING-PLAN.md`). Items marked
+**UNVERIFIED** are audit gaps, not proven bugs; close them with code review and tests, not with
+assumptions.
+
+System under review: an Android app that executes Debian binaries in a PRoot (no root) or chroot
+(root) container, presents their X11 windows as Android tasks, and exposes a JSON-RPC agent bridge
+to processes inside the container.
+
+---
+
+## 1. Assets
+
+| Asset | Why it matters |
+|---|---|
+| Android app data (`files/`, `cache/`) | rootfs, agent token, settings, Diagnostics, backups, session sockets |
+| Android shared storage | user files; broad legacy read/write under targetSdk 28 |
+| Phone features reachable from the app | intents, clipboard, notifications, media, USB, Bluetooth, adb |
+| Root/Shizuku channel | executes as uid 0 or adb shell; can change phone state |
+| Wi-Fi credentials, Android tokens | secret material reachable from Labs tools |
+| Linux guest data | user documents, SSH keys, browser profiles, credentials |
+| Release signing key | authenticity of updates |
+
+## 2. Principals
+
+| Principal | Trust |
+|---|---|
+| Tessera app process | high; owns containers and phone-facing APIs |
+| Linux guest process (any app/user code) | **untrusted**; may be hostile or compromised |
+| Agent/harness inside a guest | untrusted caller of the bridge; authenticated by token |
+| Other Android apps | untrusted; only explicit intents/URIs |
+| adb shell / root on the phone | already privileged; not a boundary |
+| Network / mirrors / store metadata | untrusted until signature+digest checked |
+
+## 3. Cross-cutting rules
+
+1. **The guest is not trusted, in either engine.** A token or socket reachable from the guest must
+   be assumed reachable by hostile code.
+2. **Root chroot is host-root-equivalent.** Never label it isolated while the guest runs as uid 0
+   with host binds/devices. UI copy must say "trusted code only".
+3. **PRoot is compatibility, not containment.** It shares the app UID, INTERNET, fds, Binder
+   reachability, environment, localhost and Unix sockets; read-only binds are advisory.
+4. **Every privilege elevation needs approval at execution time**, computed from the effective
+   manifest (including `root=true`), not only at tool registration.
+5. **Every archive/update is untrusted input** until signature + digest + entry validation pass.
+6. **Default deny.** New agent tools are destructive/sensitive unless a test proves otherwise.
+
+---
+
+## 4. Agent bridge
+
+### Entry points
+- Unix socket in app-private `files/agent/` (`AGENT_GUEST` bind inside containers).
+- Token file beside it.
+- Socket clients: any process that can see the bind (today: every session).
+
+### Threat model
+| # | Threat | Current state |
+|---|---|---|
+| A1 | Guest reads token/socket and calls phone tools | Session token is per session (`/run/tessera-session`, mode 0600, only that session's mount); the host dir and policy stay out of the guest; the token dies with the session (S0-1/S0-2). |
+| A2 | Approval scope confusion | The request's `session` is captured once per request and never re-read; `AgentBroker` only sees the immutable value (S0-3). |
+| A3 | Token replay | Token rotates on every start, is 48 hex chars from a device secret, and is compared in constant time; one connection gets one `hello`, the session comes from the token, and a request naming another session is refused or the connection ends (`BridgeAdmission`, T4-1). |
+| A4 | Resource exhaustion | Caps on clients, line bytes, in-flight calls, call time and rate; the listener is default-off (S0-8/S0-10). |
+| A5 | Root bypass | Every mutating tool is destructive unless it declares `readOnly`; root arguments escalate per call through `escalationRequested`, so a saved-root tile still prompts (S0-4, T4-3). |
+| A6 | Secret exfiltration | Wi-Fi credentials and similar calls are marked `sensitive`, carry approval copy, and are redacted in the audit log (S0-13, T5-1). |
+| A7 | Guest poisons policy | Policy, instructions and the global token live in the host-only agent dir; the guest sees `/run/tessera` only (S0-11/S0-16). |
+| A8 | Supply chain | Shipped assets are copied from the signed APK; the release signing gate rejects an unsigned release build (S0-19). |
+
+Residual risk: any guest with bridge access is equivalent to the user tapping every
+non-destructive tool. The bridge is off by default; a user who turns it on is trusting the
+sessions they start.
+
+## 5. Containers
+
+### PRoot
+- **Claims:** per-app binds and a fake `/proc`; no root.
+- **Reality:** same Android UID as Tessera, INTERNET permission, host `/dev`, `/proc`, `/sys`
+  visible, advisory binds, browser sandboxes disabled.
+- **Consequence:** no isolation from Tessera's own data or network. A compromised guest can read
+  app-private files (including the agent token), reach loopback services, and keep network access
+  even when its manifest says otherwise.
+- **Accepted risk:** compatibility-first, trusted code only. UI must not promise enforcement.
+
+### Chroot (non-root)
+- Kernel-enforced uid, mount namespace, `no_new_privs` where applied, minimal `/dev`, network
+  namespace when network is denied.
+- Audited state: bind rendering split between Kotlin and `enter.sh`; one env protocol; a drift can
+  silently widen grants.
+- **Required:** one `LaunchPlan` rendered by both paths, golden tests, canonical host paths.
+
+### Chroot (root)
+- Runs as uid 0 inside a chroot with host binds/devices.
+- Can mount, read host state reachable to root, escape chroot/namespace.
+- **Label:** trusted code only; per-launch confirmation; never use store content blindly.
+
+### Grant serialization
+- Filesystem grants and devices are newline/colon encoded into shell variables; validation accepts
+  control characters and `:`. Smuggling can create extra binds/devices.
+- **Required:** reject NUL/CR/LF/`:`, move to JSON/length-delimited.
+
+## 6. X11
+
+Every session gets its own X server, but X11 has no per-client security:
+- any client on a display can read the clipboard, synthesize input and observe window metadata;
+- Tessera bridges clipboard and synthetic input to Android;
+- the X socket lives in a per-session directory, but the directory is shared with other helpers in
+  that session.
+
+**Policy (S0-6):** treat all clients on one display as mutually trusting. Do not run unrelated apps
+on one display. Per-session server isolation is the boundary, not X11 auth.
+
+- **Socket directory:** `<session tmp>/.X11-unix` is mode 0777 inside the app-private session tree so
+  uid 1000 chroot clients can connect. Other Android apps cannot traverse the app's private data;
+  the reachable set is exactly the session's guest processes, which already share the display.
+- **Clipboard:** X11 clipboard is bridged to Android by Termux:X11. Any client on the display can
+  read what another copied and can replace the phone clipboard while its window is focused. There
+  is no per-client prompt because X11 cannot attribute a clipboard request to a client; the
+  mitigation is the one-display-one-trust-domain rule and the "mutually trusting" label in
+  Sessions → Screens.
+- **Synthetic input:** no agent tool or Android API can inject X11 input. Keys and pointer events
+  come only from the focused `X11Window`/`TerminalActivity` the user is touching, so there is no
+  agent-facing synthetic-input path to gate.
+- **Peer auth:** MIT-MAGIC-COOKIE is not used; Termux:X11's server accepts local connections from
+  the socket directory. Recorded as accepted risk, not a gap to fix without replacing the display
+  server.
+- **Helpful guardrail:** keep unrelated apps out of a shared desktop session; a desktop session's
+  permission manifest applies to everything started inside it.
+
+## 7. Privileged execution (su / Shizuku)
+
+- `Privilege` runs argv through `su` or Shizuku; `PrivilegedService` is started by Shizuku as root or
+  adb shell and executes binder requests.
+- Current failure mode: `execSu` returns null for command/pipe/timeout errors, collapsing real
+  failures into "no root".
+- **UNVERIFIED:** service-side caller verification. Shizuku is expected to expose the binder only to
+  the app, but this must be confirmed and, if needed, enforced with UID/capability checks.
+- Root command construction must be audited: argv arrays, explicit PATH, no shell interpolation of
+  user input, canonical paths, no symlink races.
+
+## 8. Archives, rootfs, store, backups
+
+All are untrusted input that may be extracted as root.
+- One gate runs before any extraction: `ArchiveInstaller.check` validates every entry with
+  `ArchiveValidator` (absolute paths, `..`, symlinks/hardlinks out, device nodes/FIFOs, pax path
+  overrides, setuid bits, size/count) and, when a digest is known, re-hashes the bytes. The gate
+  is used by the rootfs fetch and by both backup restores; the extraction after it stays
+  per-engine (chroot stages `R.partial` then renames, PRoot extracts in place because a
+  `link2symlink` tree cannot be moved) and a failure deletes what was written.
+- The rootfs installer never replaces an existing system; a cached tarball is re-hashed before
+  reuse; registry JSON is capped at 1 MiB, installer output at 500 lines, and a backup spool is
+  `.part` until validation passes.
+- Store/rootfs metadata signing, expiry, rollback protection and mirror redirects: audited
+  (S0-5). There is no Tessera-signed metadata in the current pipeline, so signing/expiry rules
+  apply to what actually ships:
+  - **Rootfs**: resolved from Docker Hub over HTTPS, content-addressed by the manifest's
+    `sha256:` layer digest, and the cached layer is re-hashed before every extraction. A
+    manifest whose digest does not match the bytes is rejected before any filesystem change.
+    The installed marker records `distro + digest`; an existing rootfs is never replaced, so a
+    later rollback cannot silently downgrade one.
+  - **Debian packages**: apt verifies `Release`/`InRelease` signatures inside the guest; sources
+    use HTTPS, and package tokens are shell-quoted in `InstallQueue`.
+  - **Flathub**: `flatpak` verifies OSTree/GPG signatures; Tessera never installs an unverified
+    bundle itself.
+  - **Tessera itself**: the APK signature is the root of trust for bundled catalogs, app images
+    and scripts.
+  - **Key rotation**: upstream keys (Debian archive, Flathub) rotate through apt/flatpak, not
+    through Tessera; there is no Tessera signing key to rotate.
+  - **Redirects**: registry downloads refuse any redirect that leaves HTTPS (P2-4).
+
+### Expiry and downgrade (P2-3)
+
+Nothing in the pipeline carries a Tessera-signed expiry or version, so neither can be enforced
+against a malicious registry:
+
+- **Expiry** applies upstream: Debian's `Release` file has a `Valid-Until` that apt enforces inside
+  the guest, and the Flathub remote's summary is signed and dated. The rootfs layer has no expiry
+  at all; an old digest stays valid, which is correct for a content-addressed artifact.
+- **Downgrade** is not detectable for the rootfs beyond the installed marker: an existing system is
+  never replaced, and a reinstall keeps the digest in the marker, so a rollback means the user
+  deliberately reinstalling. For apt/flatpak, package versions are ordered by dpkg/OSTree and
+  pinned upstream; Tessera does not add its own version gate.
+- A registry that serves different bytes for a tag than the tag resolved to earlier is the same
+  trust problem as S0-5: the digest catches corruption and tampering in transit, not a malicious
+  publisher. Recorded in [Provenance] so the installed system is at least attributable.
+
+Provenance: every successful rootfs install appends `{kind,id,digest,source,at}` to
+`files/provenance.jsonl` (`Provenance.kt`), and `tessera.doctor` reports the newest rootfs record
+against the installed marker. `p2-8`.
+
+### SBOM and CVE cadence (P2-9)
+
+- The Debian rootfs is its own SBOM: `dpkg-query -W -f='${Package} ${Version}\n'` inside the guest
+  lists every installed package with its version. Reviewer command:
+  `adb shell "su -c 'chroot /data/local/linux/debian dpkg-query -W'" > debian-packages.txt`
+  (or run it inside a PRoot session), then diff it after each rootfs update.
+- CVE cadence: the guest updates through `apt upgrade` from Debian security; the user-facing
+  trigger is Installs › Update. There is no in-app CVE feed, and none is planned for this phase.
+- Reproducible builds are **not** verified: the APK bundles prebuilt native binaries
+  (`scripts/*`) without a reproducible toolchain, and Gradle output includes timestamps. This is
+  an accepted gap for F-Droid/Obtainium distribution, where the F-Droid builder rebuilds from
+  source and the metadata records the binary diff.
+
+**Required:** one staged pipeline (download → verify signature/digest → validate every entry →
+extract to inaccessible temp → atomic swap), shared by rootfs, store and restore; bounded IO;
+provenance log; old rootfs preserved on failure.
+
+## 9. Android surface inventory
+
+### Components
+- `MainActivity` (exported, launcher, singleTask; handles `LAUNCH_APP` intents by `app_id`).
+- `X11Window` / `TerminalActivity` (session windows, tagged).
+- `ApprovalActivity` (not exported; approval UI).
+- `LabTriggerProvider` (exported; adb shell/root can submit batch intents/debloat). **Risk:** no
+  user capability beyond UID check.
+- Widget providers/receivers (update stats, app launches).
+- Shizuku provider/service.
+- Foreground `ContainerService`.
+
+**Required:** explicit exported status review; signature permission or capability for Labs; immutable
+`PendingIntent`s; validate `LAUNCH_APP` input; deep-link review.
+
+### FileProvider
+`file_paths.xml` exposes `<external-path path=".">`: any URI grant is potentially any shared-storage
+file. Restrict to a dedicated export directory with one-time URIs.
+
+### Legacy storage
+targetSdk 28 + READ/WRITE_EXTERNAL_STORAGE gives broad storage semantics. Keep while target 28 is
+required, but narrow grants, canonicalize paths, and plan SAF-first for the split-package future.
+
+### Web/browser
+Pages open in the phone browser; Linux web UIs are probed on loopback (`WebPorts`). **UNVERIFIED:**
+any WebView use, `file://` access, localhost exposure, custom-scheme handling. Treat local web
+servers as reachable by any guest process; bind loopback only and show auth state.
+
+## 11. Root/su command inventory
+
+Audited 2026-12-10 (S0-21/T0-5). Full per-site table in the audit record; the code sites are:
+
+`Privilege.exec/execSu/install`, `PrivilegedService.exec/execWithInput/wifiNetworks`,
+`ChrootBackend.buildLaunch/buildFlatpakLaunch`, `assets/chroot/enter.sh`, `assets/chroot/flatpak.sh`,
+`RootfsInstaller` (chroot install/remove/setup), `LinuxBackup` (backup/restore both engines),
+`InstallQueue.script`, `PhoneAdb.enable`, `PhantomLimit`, `HostProbe.chrootInstalled`,
+`AndroidHandoff.copyOut`, `ConfigFiles.SuConfigStore`, `OptBundle.installAsRoot`, `Flatpak` scripts,
+`AgentTools` (`shell.device`, Labs settings), `AgentSetupTools` repair, `UsbHidSink`,
+`SystemApps` scan/icon/package helpers, `ProcessTree.rootKillScript`, `ProcessMonitor`,
+`WebPorts`, `HostDns`.
+
+Verified findings and required fixes:
+
+| # | Finding | State |
+|---|---|---|
+| R1 | Agent bridge could run `shell.device` with an arbitrary root/adb shell command. It is `destructive` (approval required) and the bridge is now default-off + session-credentialed; keep it that way, and consider a capability split for guest-origin calls. | Mitigated, revisit in S0-17/T5 |
+| R2 | Root archive extraction (`LinuxBackup.restoreChroot`, `RootfsInstaller`) validated no entries. | Being fixed by S0-12/P2 |
+| R3 | `PrivilegedService` has no visible `Binder.getCallingUid()`/package check; it relies on Shizuku handing the binder only to the bound app. | Open: verify Shizuku isolation, add a caller check or a documented acceptance |
+| R4 | `settings get/put <key>` interpolated an agent-supplied key into a root shell. | Fixed: `Lab.setting/putSetting` quote namespace and key |
+| R5 | Chroot bind serialization (`src:dst:mode`, newline list) accepted `:`/control chars. | Fixed: `FsGrant.validate` rejects them; argv/JSON serialization remains P2 |
+| R6 | `ConfigFiles` read/write and `AndroidHandoff.copyOut` follow guest-controlled symlinks as root. | Open: reject symlinks and canonicalize inside the rootfs |
+| R7 | Root executes app-cache/app-files scripts (`chroot-install.sh`, `gadget.sh`, opt tarball). Not guest-mounted today, but keep these paths out of guest reach and prefer stdin/asset fds. | Open, design constraint |
+| R8 | `Privilege.execSu` collapses start failure, IO failure and timeout into `null`, which callers read as "no root". | Open: typed result (S0-21/R13) |
+| R9 | `ProcessTree.rootKillScript` interpolated a session id into a grep pattern. | Fixed: id validated `[A-Za-z0-9_-]{1,64}` |
+| R10 | `InstallQueue.script` joined package names unquoted on the non-`pick` path; registry input could inject. | Open: validate Debian package grammar and quote each name |
+
+## 12. Accepted risks (current release)
+
+1. PRoot provides no security boundary; documented in UI/README.
+2. Root chroot is host-root-equivalent; trusted code only.
+3. X11 clients on one display trust each other.
+4. targetSdk 28 keeps legacy storage and execution semantics; off-Play distribution.
+5. Agent bridge, while enabled, is callable by any guest process until per-session credentials land.
+
+## 13. Secret inventory (T0-2)
+
+| Secret | Where it lives | Lifetime / exposure |
+|---|---|---|
+| Agent bridge token | `files/agent/token` (global, shim), `files/agent-sessions/<id>/token` (per launch) | Rotated per launch; per-session file mounted only into its session; constant-time compare |
+| Agent tool permissions | `files/agent/agent-permissions.json` | Host-only; no guest mount |
+| User instructions / `skill.md` | `files/agent/` | Host-only; copied by repair into the guest on purpose |
+| Web UI basic-auth username/password | App manifest (`WebUi`), authored by the user | Stored in the app's manifest JSON; shown in UI; never logged |
+| Wi-Fi saved passwords | Read from Android's config store via `LabsModel.wifi` | Only with `credentials=true`, which escalates to approval; not written to logs |
+| Signing key | `keystore.properties` / `TESSERA_KEYSTORE*` env, outside the repo | Never in APK; release build fails if absent |
+| Rootfs layer digest | Cache filename + registry metadata | Verified on every read (SHA-256) before extraction |
+| Device/config exports | `files/diagnostics`, `files/backups` | App-private; user-initiated share only through the narrowed FileProvider |
+| Stored agent sessions / transcripts | `files/` per feature | App-private, capped |
+
+Secrets are never placed in command lines or logs; commands receive them on stdin or through
+app-private files.
+
+## 14. Android component / deep link / PendingIntent inventory (T0-3)
+
+Exported:
+
+- `MainActivity` (launcher entry). `LAUNCH_APP` and `SHOW_SESSION` are accepted only from Tessera's
+  own uid/package (`getLaunchedFromUid`/`getLaunchedFromPackage`), since widgets and shortcuts
+  create them.
+- `OpenInLinux` alias (`VIEW` content/*, `VIEW` http/https browsable, `SEND`/`SEND_MULTIPLE`).
+  Only the shared-file pipeline (`SharedIn`) consumes it; content URIs are read through the
+  grant, never persisted.
+- `LabTriggerProvider` (`content` provider). Every call checks the caller is root, shell or
+  Tessera (`Binder.getCallingUid()`), and writes a bounded audit log.
+- Four home-screen widget receivers (`APPWIDGET_UPDATE`) and `WidgetSetupActivity`
+  (`APPWIDGET_CONFIGURE`). They render state and write their own widget prefs; widget actions go
+  out as `PendingIntent`s to `MainActivity`/`ContainerService`.
+- `ShizukuProvider` (library component) guarded by `INTERACT_ACROSS_USERS_FULL`; it only delivers
+  the binder.
+
+Not exported: `ApprovalActivity`, `X11Window`, `TerminalActivity`, `ContainerService`,
+`LabWatchService`, `AccessibilityKeepAliveService`, `LabsBootReceiver`, widget `Pinned` receiver,
+FileProvider (grant-URI only), the accessibility service and VpnService if present.
+
+`PendingIntent`s are `FLAG_IMMUTABLE` except the widget-pin result, which must be mutable for the
+platform to add the widget id and carries no secret.
+
+Deep links: no custom scheme is exported; `http(s)` only opens the phone's browser. `vnc://` is
+handled for choosing a client, not as an inbound entry point.
+
+## 15. WebView / browser / loopback boundary (T0-4)
+
+- No `WebView` anywhere in the app; no `loadUrl`, no JS bridge, no `file://` loading.
+- `ThemeFiles` emits a `file://` URI only as a hint passed into the guest theme, not to an Android
+  component.
+- Linux web UIs are reached in the phone's browser at the session's loopback port; the browser is
+  a separate principal. `WebUi` credentials are app-side manifest data, not injected into pages.
+- Loopback servers are started by the guest app; Tessera never proxies them.
+
+## 16. Freeze list (T0-6)
+
+Frozen until Phases 0–4 pass (`AGENTS.md` records this): no new store source, runtime backend,
+agent tool family, display path, or Android entry point; no new privileged/shell command sink; no
+new guest-writable directory that root later executes or reads as a policy input.
+
+## 17. Open verification tasks
+
+- [x] Confirm/refute Shizuku binder caller authentication (service-side check added; Shizuku
+  binder is app-private, check is defense in depth).
+- [x] Root-command inventory (Section 11).
+- [x] Android component/deep-link/PendingIntent inventory (Section 14).
+- [x] WebView/localhost boundary (Section 15).
+- [x] Verify rootfs/store metadata signing, digests, expiry and rollback policy (Section 8:
+  no Tessera-signed metadata exists; digest + upstream signatures + marker are the policy).
+- [x] X11 socket directory modes and peer checks (Section 6 policy; no X11 auth by design).
+- [ ] Verify native libs on 16 KiB page-size and 64-bit-only devices.
+- [x] FGS type for targetSdk 28: `foregroundServiceType` is enforced from targetSdk 34, so the
+  service is exempt; revisit only if targetSdk rises.

@@ -5,11 +5,11 @@ package com.daryan.tessera.input
 
 import android.content.Context
 import android.util.Log
-import com.daryan.tessera.MouseButton
 import java.io.File
 import java.io.OutputStream
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import com.daryan.tessera.core.shellQuote
 
 /**
  * The phone as a USB mouse and keyboard to whatever it is plugged into.
@@ -239,7 +239,7 @@ class UsbHidSink private constructor(
          * rather than leaving a sink that silently swallows every gesture.
          */
         private fun writer(su: String, node: String): Writer {
-            val process = ProcessBuilder(su, "-c", "cat > $node")
+            val process = ProcessBuilder(su, "-c", "cat > ${com.daryan.tessera.core.shellQuote(node)}")
                 .redirectErrorStream(true)
                 .start()
             if (!process.isAlive) {

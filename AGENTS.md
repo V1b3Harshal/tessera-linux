@@ -9,20 +9,38 @@ An Android app that runs Debian programs as native-looking windows. Kotlin +
 Jetpack Compose; a Linux guest runs under PRoot (no root) or chroot (root), and
 its X11 windows are presented by `X11Window`; pages open in the phone's own
 browser and Linux screens in AVNC. An MCP
-bridge (`agent/`) lets a coding agent drive Android and the guest.
+bridge (`:agent`) lets a coding agent drive Android and the guest.
 
-Main source areas, under `app/src/main/java/com/daryan/tessera/`:
+Modules, in dependency order (`:app` depends on all of them):
 
+- `core/` — models and ports shared by the rest: the permission manifest, session
+  lifecycle, archive validator, shell quoting, the terminal style settings, and the
+  UI request bus the agent posts through. No Compose, no launcher graph.
+- `container/` — everything that runs Linux: backends (`ProotBackend.kt`,
+  `ChrootBackend.kt`), guest shells (`GuestShell.kt`), sessions, installs and the
+  store, display servers (`DisplayServer.kt`), notifications/media/USB/backups.
+- `labs/` — the Labs screens and the phone-side work behind them (debloat, intents,
+  watchers, accessibility, Wi-Fi backups), plus the shared UI kit they draw with
+  (`ui/Icons.kt`, `ui/common/`). Its manifest declares the labs services, boot
+  receiver and `LabTriggerProvider`.
 - `agent/` — MCP server tools (`AgentTools.kt`), setup tools (`AgentSetupTools.kt`:
   `tessera.doctor`, `tessera.repair`, `tessera.capabilities`), prompts
-  (`AgentPrompts.kt`), JSON-RPC/socket bridge (`AgentBridge.kt`).
-- `container/` — backends (`ProotBackend.kt`, `ChrootBackend.kt`), guest shells
-  (`GuestShell.kt`), display servers (`DisplayServer.kt`).
-- `files/GuestFiles.kt` — one-shot guest shells for file and display tools.
-- `ui/` — launcher, Setup, Sessions/Displays.
+  (`AgentPrompts.kt`), JSON-RPC/socket bridge (`AgentBridge.kt`); talks to the
+  rest through `ContainerHost`.
+- `app/src/main/java/com/daryan/tessera/` — the launcher itself: `ui/`, `MainActivity`,
+  `X11Window`, `LauncherViewModel`, `LauncherContainer` (the composition root that
+  implements `ContainerHost`), `files/GuestFiles.kt` (one-shot guest shells for file
+  and display tools).
 - `app/src/main/assets/agent/` — `tessera-mcp` shim and
   `camoufox-mcp-server.mjs` (installed into the guest by repair).
 - `app/src/main/assets/chroot/enter.sh` — chroot setup (binds, X socket, DNS).
+
+## Security and refactor freeze
+
+Read `docs/threat-models.md` before changing the container, display, privileged or agent code.
+The project is in a hardening phase tracked in `../TESSERA-REFACTORING-PLAN.md` and
+`../REFACTOR-TRACKER.md`: no new store/runtime/agent/display capability until the Phase 0–4 gates
+pass. PRoot is compatibility, not isolation; root chroot is trusted-code-only.
 
 ## Build and test
 
@@ -52,17 +70,25 @@ adb shell am start -n com.daryan.tessera/.MainActivity
 ```
 
 Then drive the bridge directly instead of the UI. The app exposes a Unix socket
-and a token:
+and gives every launch its own token (S0-1: no shared credential):
 
-- socket: `/data/user/0/com.daryan.tessera/files/agent/agent.sock`
-- token: `/data/user/0/com.daryan.tessera/files/agent/token`
+- socket: `/data/user/0/com.daryan.tessera/files/agent-guest/agent.sock`
+- token: `/data/user/0/com.daryan.tessera/files/agent-sessions/<session>/token`,
+  written when that app is started. Start a Terminal first, then read
+  `files/agent-sessions/*/token`; `files/agent/token` is the old global one and
+  is refused.
 
-Newline-delimited JSON over `nc -U`: send
-`{"id":1,"method":"hello","token":"<token>"}`, then a request such as
-`{"id":2,"method":"tools/call","params":{"name":"tessera.doctor","arguments":{}}}`.
-Keep the connection open long enough for the answer. After installing a new
-build, run `tessera.doctor` (expect `0 failed`); use `tessera.repair` when it
+Newline-delimited JSON over `nc -U`, as **root** (the socket is app-private):
+send `{"id":1,"method":"hello","token":"<session>:<secret>"}`, then a request
+such as `{"id":2,"method":"tools/call","params":{"name":"tessera.doctor","arguments":{}}}`.
+Keep the connection open long enough for the answer — and for destructive tools,
+through the approval prompt: closing the socket cancels the call. After installing
+a new build, run `tessera.doctor` (expect `0 failed`); use `tessera.repair` when it
 reports a fixable problem.
+
+```sh
+adb push doctor.sh /data/local/tmp/ && adb shell "su -c 'sh /data/local/tmp/doctor.sh'"
+```
 
 ## Displays
 
@@ -87,7 +113,9 @@ reach the same server. `DisplayServer.status` checks liveness inside the guest
   If an upstream change is ever needed, add a temporary fetch-only remote.
 - `main` is a local snapshot of the upstream state and has no tracking remote;
   do not force it over `fork/main`.
-- `mali-gpu` is the active development branch and tracks `fork/mali-gpu`. It
+- `mali-gpu` is the active development branch and tracks `fork/mali-gpu`. CI builds every
+  branch (`.github/workflows/build.yml`); releases without signing secrets are built as the
+  `profile` variant because `assembleRelease` fails by design without a real key. It
   already contains the local merge of upstream PR #42 (still open upstream), so
   it is not one focused upstream change; continue on it, or cherry-pick onto a
   fresh branch for separate work.

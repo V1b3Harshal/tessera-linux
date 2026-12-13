@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.daryan.tessera.MouseButton
+import com.daryan.tessera.input.MouseButton
 import com.daryan.tessera.input.InputSink
 import kotlin.math.roundToInt
 

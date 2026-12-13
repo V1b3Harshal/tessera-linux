@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package com.daryan.tessera.files
+import com.daryan.tessera.core.shellQuote
 
 /** An executable on the guest's PATH, offered as a launcher shortcut. */
 data class Program(
@@ -11,9 +12,6 @@ data class Program(
     /** The command a shortcut runs: the path, quoted for bash. */
     val command: String get() = shellQuote(path)
 }
-
-/** [value] as one bash word, so paths with spaces or quotes survive. */
-fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
 /**
  * Lists every executable the guest can run. It reads the PATH of a login and an interactive

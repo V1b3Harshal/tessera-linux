@@ -15,7 +15,6 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
-import com.daryan.tessera.MouseButton
 import java.util.concurrent.Executors
 
 /**
@@ -98,6 +97,7 @@ class BtHidSink private constructor(
 
     /** Offers ourselves to [device]; the host may also connect to us on its own. */
     @SuppressLint("MissingPermission")
+    @RequiresApi(Build.VERSION_CODES.P)
     fun connectTo(device: BluetoothDevice) {
         runCatching { profile.connect(device) }
     }
@@ -135,6 +135,7 @@ class BtHidSink private constructor(
 
         /** Whether this phone can be a Bluetooth keyboard at all. */
         @SuppressLint("MissingPermission")
+        @androidx.annotation.ChecksSdkIntAtLeast(api = Build.VERSION_CODES.P)
         fun supported(context: Context): Boolean =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
                 runCatching {

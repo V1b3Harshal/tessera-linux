@@ -4,7 +4,7 @@
 package com.daryan.tessera
 
 import com.daryan.tessera.container.PermissionOverrides
-import com.daryan.tessera.container.Permissions
+import com.daryan.tessera.core.Permissions
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +13,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import com.daryan.tessera.core.ADVANCED_TAB
+import com.daryan.tessera.core.Shortcut
+import com.daryan.tessera.container.ShortcutStore
+import com.daryan.tessera.container.carryShortcutRoot
+import com.daryan.tessera.container.startingIn
 
 class ShortcutsTest {
     @get:Rule val tmp = TemporaryFolder()

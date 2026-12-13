@@ -3,35 +3,22 @@
 
 package com.daryan.tessera
 
-import android.app.WallpaperManager
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Shader
 import android.graphics.Rect
-import android.hardware.display.DisplayManager
-import android.hardware.usb.UsbManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import android.util.Log
-import android.view.Display
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
-import android.widget.Toast
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -41,31 +28,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
-import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.daryan.tessera.container.ChrootBackend
-import com.daryan.tessera.container.HostDevices
-import com.daryan.tessera.container.UsbBridge
 import com.daryan.tessera.container.X11Server
-import com.daryan.tessera.container.XWindow
-import kotlinx.coroutines.flow.MutableStateFlow
+import com.daryan.tessera.core.XWindow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import com.daryan.tessera.container.PermissionManifest
-import com.daryan.tessera.container.DesktopItem
-import com.daryan.tessera.container.DesktopEvent
-import android.net.Uri
-import android.provider.OpenableColumns
-import com.daryan.tessera.container.RunningSession
-import com.daryan.tessera.ui.DesktopActions
 import com.daryan.tessera.ui.DesktopShell
 import com.daryan.tessera.ui.DesktopShortcut
 import com.daryan.tessera.container.LinuxNotifier
@@ -75,6 +46,16 @@ import com.daryan.tessera.ui.X11Overlay
 import com.daryan.tessera.ui.theme.LauncherTheme
 import com.termux.x11.MainActivity
 import com.termux.x11.input.InputStub
+import com.daryan.tessera.desktop.CastController
+import com.daryan.tessera.desktop.CastState
+import com.daryan.tessera.input.MouseButton
+import com.daryan.tessera.x11.BackAction
+import com.daryan.tessera.x11.ScaleRestart
+import com.daryan.tessera.x11.TouchMode
+import com.daryan.tessera.x11.UsbEntry
+import com.daryan.tessera.x11.X11Back
+import com.daryan.tessera.x11.X11Input
+import com.daryan.tessera.core.X11Scale
 
 /**
  * A GUI app's window: Termux:X11's tagged window (X server connection, touch and keyboard
@@ -90,16 +71,14 @@ class X11Window : MainActivity.MainActivityTagged() {
     /** A desktop's title bars waiting to be redrawn for a new scale; see setScale. */
     private var rescale: kotlinx.coroutines.Job? = null
     /** The cast to another display, while there is one; the phone is its trackpad meanwhile. */
-    private var cast: CastPresentation? = null
-    private val castState = MutableStateFlow<CastState?>(null)
-    private val castTargets = MutableStateFlow<List<CastTarget>>(emptyList())
-    private val usbDevices = MutableStateFlow<List<UsbEntry>>(emptyList())
+    private val castController: CastController by lazy {
+        CastController(this, { lorieView.setKeyboardVisible(false) }, { setProxyKeyboard(false) })
+    }
     /** Where the phone's keyboard types while casting; see [KeyboardProxy]. */
-    private val keyboardProxy by lazy { KeyboardProxy(this) { cast?.view } }
+    private val keyboardProxy by lazy { KeyboardProxy(this) { castController.view } }
     private var proxyKeyboardShown = false
     /** Where input goes: the cast picture's view while casting, else this window's own. */
-    private val input get() = cast?.view ?: lorieView
-    private val displays get() = getSystemService(DisplayManager::class.java)
+    private val input get() = castController.view ?: lorieView
     private val container get() = (application as LauncherApplication).container
     private val windowId get() = X11Server.windowId(intent?.data)
     private val sessionTag get() = intent?.data?.let { it.host ?: it.toString() }
@@ -135,7 +114,7 @@ class X11Window : MainActivity.MainActivityTagged() {
                     val session = intent?.data?.let { container.sessions.forWindowTag(it.host ?: it.toString()) }
                     Box(Modifier.fillMaxSize()) {
                         // A desktop has its own taskbar under the window panel.
-                        if (session?.app?.desktop == true) DesktopShell(desktopActions)
+                        if (session?.app?.desktop == true) DesktopShell(desktop)
                         X11Overlay(session = session, actions = actions)
                         // Agent prompts belong over the Linux window, not in the launcher.
                         com.daryan.tessera.ui.AgentApprovalHost(container.agent.approvals)
@@ -153,18 +132,17 @@ class X11Window : MainActivity.MainActivityTagged() {
         applyScale()
         followSession()
         followFocus()
-        followDisplays()
-        followUsb()
+        castController.followDisplays()
+        usb.start()
         followDesktopIcons()
         desktopFullscreen()
         takeNotificationAction(intent)
-        customWallpaper.value = wallpaperFile.isFile
     }
 
     /** A desktop's icon taps and menus, as its helper hears them on the desktop window. */
     private fun followDesktopIcons() {
         if (!isDesktop) return
-        val actions = desktopActions
+        val actions = desktop
         lifecycleScope.launch {
             container.sessions.desktopEvents.collect { (sessionId, event) ->
                 if (sessionId == actions.session.value?.session?.id) actions.onIconEvent(event)
@@ -207,92 +185,13 @@ class X11Window : MainActivity.MainActivityTagged() {
     }
 
     override fun onDestroy() {
-        endCast()
-        runCatching { displays.unregisterDisplayListener(displayListener) }
-        runCatching { unregisterReceiver(usbReceiver) }
+        castController.destroy()
+        usb.stop()
         super.onDestroy()
     }
 
-    /** Keeps [castTargets] to the displays there are to cast to; a cast ends with its display. */
-    private fun followDisplays() {
-        castTargets.value = currentTargets()
-        displays.registerDisplayListener(displayListener, null)
-    }
-
-    private val displayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(displayId: Int) { castTargets.value = currentTargets() }
-        override fun onDisplayRemoved(displayId: Int) { castTargets.value = currentTargets() }
-        override fun onDisplayChanged(displayId: Int) { castTargets.value = currentTargets() }
-    }
-
-    private fun currentTargets(): List<CastTarget> =
-        displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-            .filter { it.displayId != Display.DEFAULT_DISPLAY }
-            .map { d ->
-                val mode = d.mode
-                CastTarget(d.displayId, d.name, "${mode.physicalWidth}×${mode.physicalHeight}")
-            }
-
-    /** Keeps [usbDevices] to what's plugged in, and what this app may use of it. */
-    private fun followUsb() {
-        usbDevices.value = currentUsb()
-        val filter = IntentFilter().apply {
-            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
-            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
-        }
-        ContextCompat.registerReceiver(this, usbReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
-    }
-
-    private val usbReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { usbDevices.value = currentUsb() }
-    }
-
-    private fun currentUsb(): List<UsbEntry> {
-        val running = sessionTag?.let { container.sessions.forWindowTag(it) }
-        val granted = running?.app?.permissions?.devices.orEmpty()
-        return HostDevices.list(this).filter { it.path.startsWith(UsbBridge.USB_PATH) }.map { d ->
-            val state = when {
-                running == null || d.path !in granted -> UsbState.NOT_SHARED
-                // PRoot apps get what was opened for them at launch; chroot apps the device itself.
-                d.path in running.session.usbFds || running.backend == ChrootBackend.NAME -> UsbState.IN_USE
-                else -> UsbState.NEXT_LAUNCH
-            }
-            UsbEntry(d.path, d.label, d.detail, state)
-        }
-    }
-
-    private fun startCast(displayId: Int) {
-        if (cast != null) return
-        val display = displays.getDisplay(displayId) ?: return
-        val connection = takeDisplayConnection() ?: run {
-            Toast.makeText(this, "The app's display isn't ready yet", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val presentation = CastPresentation(this, display, connection)
-        presentation.setOnDismissListener { if (cast === presentation) endCast() }
-        try {
-            presentation.show()
-        } catch (e: Exception) {
-            Log.w("X11Window", "couldn't cast to ${display.name}", e)
-            runCatching { connection.close() }
-            reclaimDisplayConnection()
-            Toast.makeText(this, "Couldn't show the app on ${display.name}", Toast.LENGTH_SHORT).show()
-            return
-        }
-        cast = presentation
-        lorieView.setKeyboardVisible(false)
-        castState.value = CastState(display.name)
-    }
-
-    /** Ends the cast, if there is one, and shows the app on the phone again. */
-    private fun endCast() {
-        val presentation = cast ?: return
-        cast = null
-        setProxyKeyboard(false)
-        runCatching { presentation.dismiss() }
-        reclaimDisplayConnection()
-        castState.value = null
-    }
+    /** The USB devices this window's app may share; started with the window, stopped with it. */
+    private val usb by lazy { com.daryan.tessera.x11.UsbTracker(this, { sessionTag }, container) }
 
     private fun setProxyKeyboard(visible: Boolean) {
         val imm = getSystemService(InputMethodManager::class.java)
@@ -365,8 +264,8 @@ class X11Window : MainActivity.MainActivityTagged() {
         showOwnXWindow()
         X11Input.apply(this, appId)
         // Termux:X11 focuses its own view on resume; while casting, typing goes to the cast.
-        if (cast != null) keyboardProxy.requestFocus()
-        usbDevices.value = currentUsb()
+        if (castController.view != null) keyboardProxy.requestFocus()
+        usb.refresh()
         desktopFullscreen()
     }
 
@@ -392,7 +291,7 @@ class X11Window : MainActivity.MainActivityTagged() {
      * pointer is, so its cursor, drawn above the dock ([CursorLayer]), goes on following.
      */
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
-        if (ev.isFromSource(InputDevice.SOURCE_MOUSE) && shellMouse) {
+        if (ev.isFromSource(InputDevice.SOURCE_MOUSE) && desktop.shellActive) {
             if (mouseOnShell || shellHas(ev)) {
                 hoverOnShell = true
                 toShell(ev) { s, e -> s.dispatchGenericMotionEvent(e) }
@@ -411,28 +310,21 @@ class X11Window : MainActivity.MainActivityTagged() {
         return super.dispatchGenericMotionEvent(ev)
     }
 
-    /** The desktop shell's part of a mouse, from [DesktopActions.mouseArea], in [shell]'s pixels. */
-    @Volatile private var shellMouse = false
-    @Volatile private var mouseDock = androidx.compose.ui.geometry.Rect.Zero
-    @Volatile private var mouseEverywhere = false
     /** A mouse press began over the shell, which gets the rest of it. */
     private var mouseOnShell = false
     private var hoverOnShell = false
     private val shellAt = IntArray(2)
 
-    private fun shellHasAt(x: Float, y: Float) =
-        shellMouse && (mouseEverywhere || mouseDock.contains(androidx.compose.ui.geometry.Offset(x, y)))
-
     /** Whether [ev] (in the window's pixels) is over the shell's part. */
     private fun shellHas(ev: MotionEvent): Boolean {
         val view = shell ?: return false
         view.getLocationInWindow(shellAt)
-        return shellHasAt(ev.x - shellAt[0], ev.y - shellAt[1])
+        return desktop.shellHas(ev.x - shellAt[0], ev.y - shellAt[1])
     }
 
     /** Moves the X pointer to where [ev] (in the window's pixels) is, and nothing else. */
     private fun pointerFollows(ev: MotionEvent) {
-        if (cast != null) return
+        if (castController.view != null) return
         lorieView.getLocationInWindow(shellAt)
         lorieView.movePointerToView(ev.x - shellAt[0], ev.y - shellAt[1])
     }
@@ -478,7 +370,7 @@ class X11Window : MainActivity.MainActivityTagged() {
                 lorieView.getLocationInWindow(at)
                 layer.getLocationInWindow(own)
                 // Hidden while the app is cast: the X screen is on the other display then.
-                layer.place(x + at[0] - own[0], y + at[1] - own[1], scale, visible && cast == null)
+                layer.place(x + at[0] - own[0], y + at[1] - own[1], scale, visible && castController.view == null)
             }
 
             override fun onCursorImage(image: android.graphics.Bitmap?, hotX: Int, hotY: Int) = layer.image(image, hotX, hotY)
@@ -539,246 +431,52 @@ class X11Window : MainActivity.MainActivityTagged() {
         if (SystemClock.uptimeMillis() - lastTouch > TAP_WINDOW_MS) return
         val hardKeyboard = resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
         if (text && hardKeyboard) return
-        if (cast != null) setProxyKeyboard(text) else lorieView.setKeyboardVisible(text)
+        if (castController.view != null) setProxyKeyboard(text) else lorieView.setKeyboardVisible(text)
     }
 
-    /** What a desktop session's taskbar and Start menu do, through its session. */
-    private val desktopActions by lazy {
-        object : DesktopActions {
-            override val session: StateFlow<RunningSession?> = container.sessions.sessions
-                .map { list -> list.firstOrNull { X11Server.windowTag(it.session) == sessionTag } }
-                .stateIn(lifecycleScope, SharingStarted.Eagerly, sessionTag?.let { container.sessions.forWindowTag(it) })
-            override val apps: StateFlow<List<PermissionManifest>> get() = container.launcherApps
-            private val id get() = session.value?.session?.id
-            private val desktop get() = id?.let { container.sessions.desktop(it) }
-            private val prefs = getSharedPreferences(DESKTOP_PREFS, MODE_PRIVATE)
-            private fun list(key: String) = prefs.getString(key, null)?.split('\n')?.filter { it.isNotEmpty() }.orEmpty()
-            private fun keep(key: String, ids: List<String>) = prefs.edit().putString(key, ids.joinToString("\n")).apply()
-
-            // A new desktop's dock starts empty: apps join it as they open, and stay when pinned.
-            override val pins = MutableStateFlow(list(KEY_PINS))
-
-            override fun setPinned(appId: String, pinned: Boolean) {
-                pins.value = if (pinned) (pins.value - appId) + appId else pins.value - appId
-                keep(KEY_PINS, pins.value)
-            }
-
-            override val recent = MutableStateFlow(list(KEY_RECENT))
-            override val lastOpen: List<String> = list(KEY_LAST_OPEN)
-
-            override fun rememberOpen(appIds: List<String>) {
-                if (appIds.isNotEmpty()) keep(KEY_LAST_OPEN, appIds)
-            }
-
-            /** Command-line apps get a terminal of their own in the desktop. */
-            private fun argv(app: PermissionManifest) = if (app.gui) app.exec else listOf("x-terminal-emulator", "-e") + app.exec
-
-            override fun launch(app: PermissionManifest): Boolean = when {
-                app.flatpak != null -> id?.let { container.sessions.launchFlatpakInDesktop(it, app) } ?: false
-                else -> desktop?.launch(argv(app)) ?: false
-            }.also { ok ->
-                if (ok) {
-                    recent.value = (listOf(app.id) + (recent.value - app.id)).take(RECENT_COUNT)
-                    keep(KEY_RECENT, recent.value)
+    /**
+     * What a desktop session's taskbar, Start menu and icons do. The window keeps only what it
+     * alone can: focus, flags, the X view and Android's file pickers.
+     */
+    private val desktop: com.daryan.tessera.desktop.DesktopController by lazy {
+        com.daryan.tessera.desktop.DesktopController(
+            activity = this,
+            scope = lifecycleScope,
+            tag = { sessionTag },
+            appId = { appId },
+            sessions = container.sessions,
+            launcherApps = container.launcherApps,
+            shellView = { shell },
+            host = object : com.daryan.tessera.desktop.DesktopController.Host {
+                override fun toggleKeyboard() {
+                    if (castController.view != null) setProxyKeyboard(!proxyKeyboardShown) else toggleKeyboardVisibility()
                 }
-            }
 
-            override fun openTerminal(): Boolean = desktop?.launch(listOf("x-terminal-emulator")) ?: false
+                override fun keepFullscreen() = desktopFullscreen()
 
-            // The file manager the desktop has, at home; xdg-open finds it.
-            // Thunar, the desktop's file manager; whatever opens folders where it isn't installed.
-            override fun openFiles(): Boolean = desktop?.launch(
-                listOf("sh", "-c", "command -v thunar >/dev/null && exec thunar \"\$HOME\"; exec xdg-open \"\$HOME\""),
-            ) ?: false
-
-            override fun makeFolder(): Boolean = desktop?.makeFolder("New folder") ?: false
-
-            private fun items(): List<DesktopItem> = session.value?.desktopItems.orEmpty()
-
-            override fun open(item: DesktopItem) { desktop?.open(item.path) }
-
-            // A Flathub app's shortcut opens through Tessera (by its id), which gives it its root;
-            // run from inside Linux, it says so.
-            override fun addToDesktop(app: PermissionManifest): Boolean = desktop?.addShortcut(
-                app.id, app.name,
-                if (app.flatpak != null) listOf("echo", "${app.name} opens from Tessera's desktop") else argv(app),
-            ) ?: false
-
-            override fun removeFromDesktop(item: DesktopItem) { desktop?.remove(item.path) }
-
-            override suspend fun importDropped(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
-                val desktop = desktop ?: return@withContext 0
-                uris.count { uri ->
-                    runCatching {
-                        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                            if (c.moveToFirst()) c.getString(0) else null
-                        } ?: uri.lastPathSegment ?: "Dropped file"
-                        contentResolver.openInputStream(uri)!!.use { desktop.import(name, it) }
-                    }.getOrDefault(false)
+                override fun returnFocus() {
+                    if (castController.view == null) lorieView.requestFocus()
                 }
-            }
 
-            override fun activate(windowId: Long) { id?.let { container.sessions.activateWindow(it, windowId) } }
-            override fun minimize(windowId: Long) { id?.let { container.sessions.minimizeWindow(it, windowId) } }
-            override fun toggleMaximize(windowId: Long) { id?.let { container.sessions.toggleMaximizeWindow(it, windowId) } }
-            override fun snap(windowId: Long, left: Boolean) { id?.let { container.sessions.snapWindow(it, windowId, left) } }
-            override fun close(windowId: Long) { id?.let { container.sessions.closeWindow(it, windowId) } }
-            override fun showWorkspace(n: Int) { id?.let { container.sessions.showWorkspace(it, n) } }
-            override fun moveToWorkspace(windowId: Long, n: Int) { id?.let { container.sessions.moveToWorkspace(it, windowId, n) } }
-            override fun reserve(left: Boolean, px: Int): Boolean = desktop?.reserve(left, px) ?: false
+                override fun scale(): Int = actions.scale()
 
-            override fun mouseArea(dock: androidx.compose.ui.geometry.Rect, everything: Boolean) {
-                mouseDock = dock
-                if (everything != mouseEverywhere || !shellMouse) desktop?.cover(everything)
-                mouseEverywhere = everything
-                shellMouse = true
-            }
+                override fun setScale(percent: Int?) = actions.setScale(percent)
 
-            override val customWallpaper: StateFlow<Boolean> get() = this@X11Window.customWallpaper
-            override val wallpaperVersion: StateFlow<Int> get() = this@X11Window.wallpaperVersion
-
-            override fun pickWallpaper() {
-                runCatching { pickWallpaper.launch("image/*") }
-            }
-
-            override fun usePhoneWallpaper() {
-                wallpaperFile.delete()
-                wallpaperChanged()
-            }
-
-            /** The background as last read (the user's picture or the phone's wallpaper), and why. */
-            private var background: Pair<String, Bitmap?>? = null
-            /** The background as the desktop's helper has it, for the icons to be laid over; and for which screen. */
-            private var sent: Pair<String, Bitmap>? = null
-
-            override suspend fun wallpaper(
-                width: Int,
-                height: Int,
-                top: Int,
-                bottom: Int,
-                icons: Bitmap?,
-                places: Map<String, Rect>,
-                viewWidth: Int,
-                viewHeight: Int,
-            ): Boolean = withContext(Dispatchers.IO) {
-                val desktop = desktop ?: return@withContext false
-                // The user's own picture, else the phone's wallpaper (reading it takes the storage
-                // permission), else a gradient in the theme's colors.
-                val key = "${id}:${wallpaperVersion.value}:${width}x$height:$top:$bottom"
-                val picture = background?.takeIf { it.first == key }?.second ?: run {
-                    val read = loadWallpaper(width, height) ?: runCatching {
-                        @Suppress("MissingPermission")
-                        WallpaperManager.getInstance(this@X11Window).drawable?.toBitmap()
-                    }.getOrNull()
-                    background = key to read
-                    read
+                override fun openPermissions(appId: String?) {
+                    appId?.let(actions::openPermissions)
                 }
-                // The whole screen only when the background changed; the icons are a strip of it.
-                val paper = sent?.takeIf { it.first == key }?.second
-                    ?: desktop.paper(picture ?: gradientWallpaper(top, bottom), width, height)?.also { fresh ->
-                        sent?.second?.recycle()
-                        sent = key to fresh
-                    }
-                    ?: return@withContext false
-                // A picture of the view may come as a hardware bitmap, which a canvas can't draw.
-                val overlay = icons?.copy(Bitmap.Config.ARGB_8888, false)
-                val sx = width.toFloat() / viewWidth.coerceAtLeast(1)
-                val sy = height.toFloat() / viewHeight.coerceAtLeast(1)
-                val spots = places.mapValues { (_, r) ->
-                    Rect((r.left * sx).toInt(), (r.top * sy).toInt(), (r.right * sx).toInt(), (r.bottom * sy).toInt())
+
+                override fun close(sessionId: String?) = actions.close(sessionId)
+
+                override fun openWallpaperPicker() {
+                    runCatching { pickWallpaper.launch("image/*") }
                 }
-                // Where the icons are, and a little more for their labels' shadows.
-                val area = spots.values.fold(null as Rect?) { acc, r -> acc?.apply { union(r) } ?: Rect(r) }
-                    ?.apply { inset(-(8 * sx).toInt(), -(8 * sy).toInt()) }
-                desktop.icons(paper, overlay, area, spots).also { overlay?.recycle() }
-            }
-
-            override val iconMenu = MutableStateFlow<DesktopEvent?>(null)
-
-            override fun dismissIconMenu() { iconMenu.value = null }
-
-            /**
-             * A tap on a desktop icon (opened here, so Flathub apps get their root), a menu
-             * request, or a tap the X screen's own pointer made in the dock's room: the dock
-             * gets it as a touch where it was.
-             */
-            fun onIconEvent(event: DesktopEvent) {
-                if (event.dock) return tapDock(event.x, event.y)
-                if (event.menu) {
-                    iconMenu.value = event
-                    return
-                }
-                val item = items().firstOrNull { it.path == event.path } ?: return
-                val app = container.launcherApps.value.firstOrNull { it.id == item.app }.takeIf { item.isShortcut }
-                if (app != null) launch(app) else open(item)
-            }
-
-            private fun tapDock(x: Int, y: Int) {
-                val view = shell ?: return
-                val screen = session.value?.windows?.screen?.takeIf { it.size == 2 && it[0] > 0 } ?: return
-                val ratio = view.width.toFloat() / screen[0]
-                val at = SystemClock.uptimeMillis()
-                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                    val e = MotionEvent.obtain(at, SystemClock.uptimeMillis(), action, x * ratio, y * ratio, 0)
-                    e.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-                    view.dispatchTouchEvent(e)
-                    e.recycle()
-                }
-            }
-
-            override val shortcuts = kotlinx.coroutines.flow.MutableSharedFlow<DesktopShortcut>(extraBufferCapacity = 4)
-
-            override fun toggleKeyboard() = actions.toggleKeyboard()
-            override fun keepFullscreen() = desktopFullscreen()
-            override fun returnFocus() {
-                if (cast == null) lorieView.requestFocus()
-            }
-            override fun scale(): Int = actions.scale()
-            override fun setScale(percent: Int?) = actions.setScale(percent)
-            override fun openSettings() { appId?.let(actions::openPermissions) }
-            override fun end() = actions.close(id)
-        }
+            },
+        )
     }
 
-    /** The user's own desktop picture, if they chose one ([DesktopActions.pickWallpaper]). */
-    private val wallpaperFile get() = java.io.File(filesDir, "desktop-wallpaper")
-    private val customWallpaper = MutableStateFlow(false)
-    /** Bumped when the background changes; the desktop's shell sends it again. */
-    private val wallpaperVersion = MutableStateFlow(0)
-
-    private fun wallpaperChanged() {
-        customWallpaper.value = wallpaperFile.isFile
-        wallpaperVersion.value++
-    }
-
-    private val pickWallpaper = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
-        uri ?: return@registerForActivityResult
-        lifecycleScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    val tmp = java.io.File(filesDir, "desktop-wallpaper.tmp")
-                    contentResolver.openInputStream(uri)!!.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-                    // Only a picture Android can read takes the old one's place.
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeFile(tmp.path, bounds)
-                    bounds.outWidth > 0 && tmp.renameTo(wallpaperFile)
-                }.getOrDefault(false)
-            }
-            if (ok) wallpaperChanged()
-            else Toast.makeText(this@X11Window, "Couldn't use that picture", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    /** The user's picture, read at about the size it's shown at; null when there's none. */
-    private fun loadWallpaper(width: Int, height: Int): Bitmap? {
-        val file = wallpaperFile.takeIf { it.isFile } ?: return null
-        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        android.graphics.BitmapFactory.decodeFile(file.path, bounds)
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= width && bounds.outHeight / (sample * 2) >= height) sample *= 2
-        return runCatching {
-            android.graphics.BitmapFactory.decodeFile(file.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
-        }.getOrNull()
+    private val pickWallpaper: androidx.activity.result.ActivityResultLauncher<String> = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        desktop.onWallpaperPicked(uri)
     }
 
     /** The desktop's shell over the X view, for taps from the X screen's pointer to reach its dock. */
@@ -815,7 +513,7 @@ class X11Window : MainActivity.MainActivityTagged() {
         }
         if (e.action != KeyEvent.ACTION_DOWN) return false
         if (e.repeatCount > 0) return backSent != null
-        if (e.isFromSource(InputDevice.SOURCE_MOUSE) || cast != null || !lorieView.connected()) return false
+        if (e.isFromSource(InputDevice.SOURCE_MOUSE) || castController.view != null || !lorieView.connected()) return false
         if (onBackPressedDispatcher.hasEnabledCallbacks()) return false
         val action = appId?.let { X11Back.forApp(this, it) } ?: return false
         if (action == BackAction.KEYBOARD) return false
@@ -838,22 +536,22 @@ class X11Window : MainActivity.MainActivityTagged() {
             if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) superAlone = true
             else if (e.action == KeyEvent.ACTION_UP && superAlone) {
                 superAlone = false
-                desktopActions.shortcuts.tryEmit(DesktopShortcut.START)
+                desktop.shortcuts.tryEmit(DesktopShortcut.START)
             }
             return true
         }
         if (!e.isMetaPressed) return false
         superAlone = false
         if (e.action != KeyEvent.ACTION_DOWN) return true
-        val windows = desktopActions.session.value?.windows ?: return true
+        val windows = desktop.session.value?.windows ?: return true
         val active = windows.active.takeIf { a -> windows.main.any { it.id == a } }
         when (e.keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> active?.let { desktopActions.snap(it, left = true) }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> active?.let { desktopActions.snap(it, left = false) }
-            KeyEvent.KEYCODE_DPAD_UP -> active?.let(desktopActions::toggleMaximize)
-            KeyEvent.KEYCODE_DPAD_DOWN -> active?.let(desktopActions::minimize)
-            KeyEvent.KEYCODE_D -> desktopActions.shortcuts.tryEmit(DesktopShortcut.SHOW_DESKTOP)
-            KeyEvent.KEYCODE_TAB -> desktopActions.shortcuts.tryEmit(DesktopShortcut.OVERVIEW)
+            KeyEvent.KEYCODE_DPAD_LEFT -> active?.let { desktop.snap(it, left = true) }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> active?.let { desktop.snap(it, left = false) }
+            KeyEvent.KEYCODE_DPAD_UP -> active?.let(desktop::toggleMaximize)
+            KeyEvent.KEYCODE_DPAD_DOWN -> active?.let(desktop::minimize)
+            KeyEvent.KEYCODE_D -> desktop.shortcuts.tryEmit(DesktopShortcut.SHOW_DESKTOP)
+            KeyEvent.KEYCODE_TAB -> desktop.shortcuts.tryEmit(DesktopShortcut.OVERVIEW)
             else -> return false
         }
         return true
@@ -876,7 +574,7 @@ class X11Window : MainActivity.MainActivityTagged() {
     /** What the floating button can do to this window and its app. */
     private val actions = object : X11Actions {
         override fun toggleKeyboard() {
-            if (cast != null) setProxyKeyboard(!proxyKeyboardShown) else toggleKeyboardVisibility()
+            if (castController.view != null) setProxyKeyboard(!proxyKeyboardShown) else toggleKeyboardVisibility()
         }
 
         override fun click(button: MouseButton) {
@@ -913,10 +611,10 @@ class X11Window : MainActivity.MainActivityTagged() {
             appId?.let { GameControlsPrefs.set(this@X11Window, it, on) }
         }
 
-        override val cast: StateFlow<CastState?> get() = castState
-        override val castTargets: StateFlow<List<CastTarget>> get() = this@X11Window.castTargets
-        override fun startCast(displayId: Int) = this@X11Window.startCast(displayId)
-        override fun stopCast() = endCast()
+        override val cast: StateFlow<CastState?> get() = castController.state
+        override val castTargets: StateFlow<List<CastTarget>> get() = castController.targets
+        override fun startCast(displayId: Int) = castController.startCast(displayId)
+        override fun stopCast() = castController.endCast()
 
         override fun wirelessDisplays() {
             // Android's own cast screen connects wireless displays; once connected, they're listed.
@@ -932,7 +630,7 @@ class X11Window : MainActivity.MainActivityTagged() {
             container.sessions.activateWindow(session.session.id, id)
         }
 
-        override val usbDevices: StateFlow<List<UsbEntry>> get() = this@X11Window.usbDevices
+        override val usbDevices: StateFlow<List<UsbEntry>> get() = usb.devices
 
         override fun setTouchMode(mode: TouchMode) {
             appId?.let { X11Input.setForApp(this@X11Window, it, mode) } ?: X11Input.setMode(this@X11Window, mode)
@@ -1041,17 +739,8 @@ class X11Window : MainActivity.MainActivityTagged() {
 }
 
 private const val TAP_WINDOW_MS = 1500L
-private const val DESKTOP_PREFS = "desktop"
-private const val KEY_PINS = "dock_pins"
-private const val KEY_RECENT = "recent_apps"
-private const val KEY_LAST_OPEN = "last_open"
-private const val RECENT_COUNT = 6
 
-/** A soft gradient for a desktop's background, where the phone's wallpaper can't be read. */
-private fun gradientWallpaper(top: Int, bottom: Int): Bitmap =
-    Bitmap.createBitmap(270, 540, Bitmap.Config.ARGB_8888).also { b ->
-        Canvas(b).drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, 0f, 540f, top, bottom, Shader.TileMode.CLAMP) })
-    }
+
 
 /**
  * Average perceived brightness of [bitmap], 0 (black) to 1 (white); null when it holds nothing
@@ -1064,178 +753,6 @@ private fun luminance(bitmap: Bitmap): Float? {
     return pixels.map { c ->
         (0.2126f * (c shr 16 and 0xff) + 0.7152f * (c shr 8 and 0xff) + 0.0722f * (c and 0xff)) / 255f
     }.average().toFloat()
-}
-
-enum class MouseButton(val stub: Int) {
-    LEFT(InputStub.BUTTON_LEFT),
-    RIGHT(InputStub.BUTTON_RIGHT),
-    MIDDLE(InputStub.BUTTON_MIDDLE),
-}
-
-/** A cast in progress, to the display named [display]. */
-data class CastState(val display: String)
-
-enum class UsbState(val label: String) {
-    IN_USE("Shared with this app"),
-    NEXT_LAUNCH("Shared from the app's next start"),
-    NOT_SHARED("Not shared with this app"),
-}
-
-/** A plugged-in USB device, as the window's side menu lists it. */
-data class UsbEntry(val path: String, val label: String, val detail: String, val state: UsbState)
-
-/** Termux:X11's touchMode preference values. */
-enum class TouchMode(val pref: String, val label: String, val detail: String) {
-    DIRECT("3", "Direct touch", "Like a phone app: tap, swipe to scroll, pinch to zoom."),
-    TOUCHPAD("1", "Touchpad", "The screen is a touchpad: move a pointer, tap to click, two fingers to scroll."),
-    SIMULATED("2", "Touchscreen mouse", "Taps click where you touch, drag to drag. For apps without touch support."),
-}
-
-/**
- * How fingers drive every Linux window: Termux:X11's settings, which each window reads (and
- * follows live). Set from the launcher's side menu or a window's own panel.
- */
-object X11Input {
-    private fun prefs(c: android.content.Context) =
-        c.getSharedPreferences("${c.packageName}_preferences", android.content.Context.MODE_PRIVATE)
-
-    fun mode(c: android.content.Context): TouchMode {
-        val v = prefs(c).getString("touchMode", TouchMode.DIRECT.pref)
-        return TouchMode.entries.firstOrNull { it.pref == v } ?: TouchMode.DIRECT
-    }
-
-    fun setMode(c: android.content.Context, mode: TouchMode) = prefs(c).edit().putString("touchMode", mode.pref).apply()
-
-    // Termux:X11 has one mode for every window. Apps differ (GTK 4 apps take touch, an old game
-    // only clicks), so each may keep its own, put in force as its window comes to the front (#22).
-    private fun own(c: android.content.Context) = c.getSharedPreferences("x11_input", android.content.Context.MODE_PRIVATE)
-
-    private fun named(name: String?) = TouchMode.entries.firstOrNull { it.name == name }
-
-    /** The mode of apps without their own: the side menu's choice. */
-    fun defaultMode(c: android.content.Context): TouchMode = named(own(c).getString(DEFAULT, null)) ?: mode(c)
-
-    fun setDefaultMode(c: android.content.Context, mode: TouchMode) {
-        own(c).edit().putString(DEFAULT, mode.name).apply()
-        setMode(c, mode)
-    }
-
-    /** [appId]'s own mode, or null when it follows the default. */
-    fun forApp(c: android.content.Context, appId: String): TouchMode? = named(own(c).getString(APP + appId, null))
-
-    /** Gives [appId] its own mode, in force at once; null goes back to the default. */
-    fun setForApp(c: android.content.Context, appId: String, mode: TouchMode?) {
-        val edit = own(c).edit()
-        // What's in force now is the default, until an app's own replaces it there.
-        if (!own(c).contains(DEFAULT)) edit.putString(DEFAULT, mode(c).name)
-        if (mode == null) edit.remove(APP + appId) else edit.putString(APP + appId, mode.name)
-        edit.apply()
-        apply(c, appId)
-    }
-
-    /** Puts [appId]'s mode in force, as its window comes to the front. */
-    fun apply(c: android.content.Context, appId: String?) {
-        val wanted = appId?.let { forApp(c, it) } ?: defaultMode(c)
-        if (wanted != mode(c)) setMode(c, wanted)
-    }
-
-    private const val DEFAULT = "default"
-    private const val APP = "app/"
-
-    /** Touch and hold right-clicks in the pointer modes (Termux:X11's longPressRightClick). */
-    fun longPressRightClick(c: android.content.Context) = prefs(c).getBoolean("longPressRightClick", true)
-
-    fun setLongPressRightClick(c: android.content.Context, on: Boolean) =
-        prefs(c).edit().putBoolean("longPressRightClick", on).apply()
-}
-
-/** What the phone's Back button does in an app's window (#40). */
-enum class BackAction(val label: String, val detail: String) {
-    KEYBOARD("Show the keyboard", "Opens the phone's keyboard; Back closes it again"),
-    ESCAPE("Esc", "Closes menus, dialogs and popups in most apps"),
-    BROWSER_BACK("Back key", "A keyboard's Back key: goes back in browsers, file managers and Steam"),
-}
-
-/** Each app's [BackAction]; the keyboard unless it has its own. */
-object X11Back {
-    private const val PREFS = "x11_back"
-
-    private fun prefs(c: android.content.Context) = c.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
-
-    fun forApp(c: android.content.Context, appId: String): BackAction =
-        BackAction.entries.firstOrNull { it.name == prefs(c).getString(appId, null) } ?: BackAction.KEYBOARD
-
-    fun set(c: android.content.Context, appId: String, action: BackAction) = prefs(c).edit().apply {
-        if (action == BackAction.KEYBOARD) remove(appId) else putString(appId, action.name)
-    }.apply()
-}
-
-/**
- * How big each app draws: the X screen is the window's size divided by a scale, in percent (250
- * makes a 1440-pixel-wide window a 576-pixel screen, so everything is 2.5 times as big). Each
- * app keeps its own, set from its window's panel; without one it follows Termux:X11's display
- * setting, which the launcher sets from the phone's density.
- */
-object X11Scale {
-    const val MIN = 100
-    const val MAX = 400
-    private const val PREFS = "x11_scale"
-
-    /** The display setting's scale, which apps without their own use. */
-    fun default(c: android.content.Context): Int =
-        c.getSharedPreferences("${c.packageName}_preferences", android.content.Context.MODE_PRIVATE).getInt("displayScale", 100)
-
-    /** [appId]'s own scale, or null when it follows the default. */
-    fun forApp(c: android.content.Context, appId: String): Int? =
-        c.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getInt(appId, 0).takeIf { it > 0 }
-
-    /** Sets [appId]'s scale; null goes back to the default. */
-    fun set(c: android.content.Context, appId: String, percent: Int?) =
-        c.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().apply {
-            if (percent == null) remove(appId) else putInt(appId, percent.coerceIn(MIN, MAX))
-        }.apply()
-
-    /**
-     * Whether [appId] draws at the window's full resolution, its interface enlarged by its scale
-     * ([com.daryan.tessera.container.Session.uiScale]), rather than on a smaller screen that is
-     * stretched. Sharper, but the app must start again for it, and not every app enlarges all
-     * of itself.
-     */
-    fun fullResolution(c: android.content.Context, appId: String): Boolean =
-        c.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getBoolean(FULL + appId, false)
-
-    fun setFullResolution(c: android.content.Context, appId: String, on: Boolean) =
-        c.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().putBoolean(FULL + appId, on).apply()
-
-    /** The interface scale a session of [appId] starts with: its scale at full resolution, else null. */
-    fun uiScaleFor(c: android.content.Context, appId: String): Int? =
-        if (fullResolution(c, appId)) forApp(c, appId) ?: default(c) else null
-
-    /**
-     * The X screen's scale for an app that enlarges itself by [uiScale] and should look [live]
-     * percent large: only what's left over is stretched, so at [uiScale] its pixels are the
-     * window's. Below 100 the screen is larger than the window and shrunk to fit it.
-     */
-    fun screenOverride(live: Int, uiScale: Int): Int =
-        (live * 100 / uiScale.coerceAtLeast(1)).coerceAtLeast(MIN_OVERRIDE)
-
-    /** The lowest the slider goes: at full resolution, no X screen over twice the window's size. */
-    fun minLive(uiScale: Int?): Int = uiScale?.let { maxOf(MIN, (it * MIN_OVERRIDE + 99) / 100) } ?: MIN
-
-    private const val MIN_OVERRIDE = 50
-
-    /** Key prefix of the full-resolution switches, apart from the apps' scales (ints). */
-    private const val FULL = "full/"
-}
-
-/** How [X11Actions.restartAtScale] applies a size. */
-enum class ScaleRestart {
-    /** At full resolution, at this size, from now on. */
-    ALWAYS,
-    /** At full resolution, at this size, until the app closes; then as it was saved. */
-    THIS_SESSION,
-    /** Back to a stretched screen, the slider live and kept, at this size from now on. */
-    STRETCHED,
 }
 
 /**

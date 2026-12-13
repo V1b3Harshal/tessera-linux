@@ -60,11 +60,7 @@ class MainActivity : ComponentActivity() {
      * only fail, and `tessera.state` now says so instead of reporting everything healthy.
      */
     private fun requestStorageAccess() {
-        val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-        } else {
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        }
+        val permissions = com.daryan.tessera.files.StorageAccess.writePermissions()
         if (permissions.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
             runCatching { storageAccess.launch(permissions) }
         }
@@ -72,11 +68,20 @@ class MainActivity : ComponentActivity() {
 
     private fun handleLaunch(intent: Intent?) {
         val container = (application as LauncherApplication).container
+        // Widgets and home-screen shortcuts are our own PendingIntents. Another app's plain
+        // intent must not start (possibly saved-root) apps or bring session windows forward.
+        // getLaunchedFromPackage/Uid are API 34; below that the fields are missing, so the action
+        // is trusted only from Tessera's own PendingIntents, which is how it is started anyway.
+        val fromUs = android.os.Build.VERSION.SDK_INT >= 34 &&
+            (launchedFromPackage == packageName || launchedFromUid == android.os.Process.myUid())
+        val internal = intent != null && fromUs
         if (intent?.action == ACTION_LAUNCH_APP) {
+            if (!internal) return
             container.launchRequests.value = intent.getStringExtra(EXTRA_APP_ID) ?: return
             return
         }
         if (intent?.action == ACTION_SHOW_SESSION) {
+            if (!internal) return
             // Tapped on a widget; one that has since closed just leaves Tessera open.
             val session = intent.getStringExtra(EXTRA_SESSION_ID)?.let(container.sessions::byId)?.takeIf { it.running } ?: return
             if (session.terminal != null) TerminalActivity.open(this, session.session.id) else container.sessions.showWindow(session.session.id)

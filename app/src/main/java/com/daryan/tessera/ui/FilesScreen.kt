@@ -156,6 +156,7 @@ import com.daryan.tessera.container.ConfigKind
 import com.daryan.tessera.container.ConfigStore
 import com.daryan.tessera.files.ArchiveFormat
 import com.daryan.tessera.files.FileBrowser
+import com.daryan.tessera.ui.common.ConfirmDialog
 import com.daryan.tessera.files.FileEntry
 import com.daryan.tessera.files.FileSort
 import com.daryan.tessera.files.FileView
@@ -165,6 +166,7 @@ import com.daryan.tessera.files.PlaceKind
 import com.daryan.tessera.files.Usage
 import kotlinx.coroutines.launch
 import java.io.File
+import com.daryan.tessera.core.Permissions
 
 /** Dialogs and the editor the Files tab opens; shared by its top bar, its page and LauncherApp. */
 class FilesUi {
@@ -455,11 +457,9 @@ fun FilesScreen(
         }
     }
     val openPlace: (String) -> Unit = { path ->
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
-            PackageManager.PERMISSION_GRANTED
-        if (GuestFiles.onAndroid(path) && !granted) {
+        if (GuestFiles.onAndroid(path) && !com.daryan.tessera.files.StorageAccess.writable(context)) {
             pendingPlace = path
-            storageRequest.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
+            storageRequest.launch(com.daryan.tessera.files.StorageAccess.all())
         } else {
             b.open(path)
         }
@@ -826,12 +826,12 @@ private fun PlacesPage(b: FileBrowser, bottom: androidx.compose.ui.unit.Dp, onOp
         }
     }
     removing?.let { p ->
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text("Remove bookmark?") },
-            text = { Text(p.path) },
-            confirmButton = { TextButton(onClick = { b.toggleBookmark(p.path); removing = null }) { Text("Remove") } },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+        ConfirmDialog(
+            title = "Remove bookmark?",
+            text = p.path,
+            confirmLabel = "Remove",
+            onConfirm = { b.toggleBookmark(p.path) },
+            onDismiss = { removing = null },
         )
     }
 }
@@ -1509,12 +1509,22 @@ private fun copyText(context: Context, text: String) {
     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Path", text))
 }
 
-private fun uriFor(context: Context, file: File): Uri =
-    FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+private fun uriFor(context: Context, file: File): Uri? = runCatching {
+    // FileProvider only exposes the transfer folder; anything else (phone storage, Linux
+    // exports) is copied there first, so a grant never reaches the original tree.
+    val shareable = if (file.path.startsWith(context.cacheDir.path)) {
+        file
+    } else {
+        val dir = File(context.cacheDir, "files-transfer/shared-${System.nanoTime()}").apply { mkdirs() }
+        file.copyTo(File(dir, file.name), overwrite = true)
+    }
+    FileProvider.getUriForFile(context, "${context.packageName}.files", shareable)
+}.getOrNull()
 
 private fun share(context: Context, files: List<File>, onMessage: (String) -> Unit) {
     if (files.isEmpty()) return onMessage("Folders can't be shared; compress them first")
-    val uris = ArrayList(files.map { uriFor(context, it) })
+    val uris = ArrayList(files.mapNotNull { uriFor(context, it) })
+    if (uris.isEmpty()) return onMessage("Couldn't prepare those files to share")
     val intent = if (uris.size == 1) {
         Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
     } else {

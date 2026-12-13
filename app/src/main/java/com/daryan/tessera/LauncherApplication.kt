@@ -10,6 +10,7 @@ import android.os.Process
 import com.termux.x11.LorieApp
 import kotlin.math.roundToInt
 import com.daryan.tessera.container.ChrootBackend
+import com.daryan.tessera.core.TerminalSettings
 import com.daryan.tessera.container.HostDns
 import com.daryan.tessera.container.FakeProc
 import com.daryan.tessera.container.GpuDriver
@@ -20,14 +21,16 @@ import com.daryan.tessera.container.ProotBackend
 import com.daryan.tessera.container.RootfsInstaller
 import com.daryan.tessera.container.EndReason
 import com.daryan.tessera.container.RunningSession
+import com.daryan.tessera.container.SessionBridge
 import com.daryan.tessera.container.SessionManager
 import com.daryan.tessera.container.X11Server
 import com.daryan.tessera.container.InstallState
-import com.daryan.tessera.container.PermissionManifest
-import com.daryan.tessera.store.InstallQueue
-import com.daryan.tessera.store.JobState
-import com.daryan.tessera.store.QueueAction
-import com.daryan.tessera.store.StoreRegistry
+import com.daryan.tessera.core.PermissionManifest
+import com.daryan.tessera.container.store.InstallQueue
+import com.daryan.tessera.container.store.InstallJournal
+import com.daryan.tessera.container.store.JobState
+import com.daryan.tessera.container.store.QueueAction
+import com.daryan.tessera.container.store.StoreRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +39,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
+import com.daryan.tessera.core.Permissions
+import com.daryan.tessera.container.ShortcutStore
+import com.daryan.tessera.container.TabStore
 
 /** Extends Termux:X11's application class, which its windows and receivers expect. */
 class LauncherApplication : LorieApp() {
@@ -52,8 +59,9 @@ class LauncherApplication : LorieApp() {
         // Terminal colours are emulator-wide, so they're set before any session is created.
         TerminalSettings.load(this)
         container = LauncherContainer(this)
-        // Agents get their socket as soon as the app runs, before any container starts.
-        container.agent.start()
+        // Socket setup and the per-launch files it copies are disk work; binding a moment later
+        // is harmless, blocking the first frame is not.
+        container.scope.launch(Dispatchers.IO) { container.agent.start() }
         registerActivityLifecycleCallbacks(SessionWindows())
     }
 
@@ -167,43 +175,44 @@ class LauncherApplication : LorieApp() {
  * Process-wide state: sessions and installs outlive any one screen, and [ContainerService]
  * keeps the process (and its network access) alive while [busy].
  */
-class LauncherContainer(private val app: Application) {
+class LauncherContainer(private val app: Application) : com.daryan.tessera.container.ContainerHost {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val paths = HostProbe.pathsFor(app)
+
+    override val paths = HostProbe.pathsFor(app)
     private val prefs = app.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
 
     /**
      * What Tessera knows about itself, for the user and for whoever helps them: bound into the
      * Claude Code shortcut, and copied out of Setup for any other assistant.
      */
-    val diagnostics = com.daryan.tessera.container.Diagnostics(java.io.File(app.filesDir, "diagnostics")) {
+    override val diagnostics = com.daryan.tessera.container.Diagnostics(java.io.File(app.filesDir, "diagnostics")) {
         prefs.getBoolean(KEY_DIAGNOSTICS, true)
     }
     /** How Linux apps look: themed with the phone's colors, and which apps are left out. */
-    val appearance = com.daryan.tessera.container.AppearanceSettings(java.io.File(app.filesDir, "appearance.json"))
+    override val appearance = com.daryan.tessera.container.AppearanceSettings(java.io.File(app.filesDir, "appearance.json"))
     /** Linux themes the user imported (Settings, Appearance). */
     val linuxThemes = com.daryan.tessera.container.LinuxThemes(java.io.File(app.filesDir, "themes"))
-    val sessions = SessionManager(app, scope, paths, diagnostics, appearance, linuxThemes)
-    val registry = StoreRegistry(java.io.File(app.filesDir, "apps"))
-    val installer = RootfsInstaller(
+    override val sessions = SessionManager(app, scope, paths, diagnostics, appearance, linuxThemes)
+    override val registry = StoreRegistry(java.io.File(app.filesDir, "apps"))
+    override val installer = RootfsInstaller(
         paths, OciRegistry(), scope, Process.myUid(), Process.myUid(),
         dns = { HostDns.servers(app) },
     )
 
     /** Apps that ship with the launcher. */
-    val bundledApps: List<PermissionManifest> by lazy { loadBundledApps(app) }
+    override val bundledApps: List<PermissionManifest> by lazy { loadBundledApps(app) }
 
-    val queue = InstallQueue(scope, paths)
+    override val queue = InstallQueue(scope, paths, InstallJournal(File(paths.filesDir, "install-journal.json")))
     /** Commands the user put on the launcher as icons (the Shortcuts tab). */
-    val shortcuts = ShortcutStore(java.io.File(app.filesDir, "shortcuts.json"))
+    override val shortcuts = ShortcutStore(java.io.File(app.filesDir, "shortcuts.json"))
     /** Launcher tabs the user made, and the apps pinned or favorited. */
-    val tabStore = com.daryan.tessera.TabStore(app)
+    override val tabStore = com.daryan.tessera.container.TabStore(app)
     /** Apps installed in the container outside the Store (apt in a terminal, a .deb). */
-    val systemApps = com.daryan.tessera.store.SystemApps()
+    override val systemApps = com.daryan.tessera.container.store.SystemApps()
     /** Permissions the user changed in an app's sheet; applied over its manifest. */
-    val permissions = com.daryan.tessera.container.PermissionOverrides(java.io.File(app.filesDir, "permissions.json"))
+    override val permissions = com.daryan.tessera.container.PermissionOverrides(java.io.File(app.filesDir, "permissions.json"))
     /** Commands the user changed from an app's long-press menu; applied over its manifest. */
-    val exec = com.daryan.tessera.container.ExecOverrides(java.io.File(app.filesDir, "exec.json"))
+    override val exec = com.daryan.tessera.container.ExecOverrides(java.io.File(app.filesDir, "exec.json"))
     /** Whether this run already looked for GUI helper packages missing from the container. */
     /** The modes (each has its own system) already checked for missing GUI helpers this run. */
     val guiHelpersChecked: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
@@ -217,7 +226,7 @@ class LauncherContainer(private val app: Application) {
     @Volatile var chrootSwept = false
 
     /** The launcher's apps as it last listed them, for a desktop's Start menu (in its own window). */
-    val launcherApps = kotlinx.coroutines.flow.MutableStateFlow<List<com.daryan.tessera.container.PermissionManifest>>(emptyList())
+    val launcherApps = kotlinx.coroutines.flow.MutableStateFlow<List<com.daryan.tessera.core.PermissionManifest>>(emptyList())
 
     /** An app whose sheet the launcher should open (set from an X11 window's Permissions tile). */
     val showAppRequests = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
@@ -248,7 +257,7 @@ class LauncherContainer(private val app: Application) {
             diagnostics.install(app)
         }
         scope.launch {
-            busy.collect { if (it) ContainerService.start(app) }
+            busy.collect { if (it) com.daryan.tessera.container.ContainerService.start(app) }
         }
         // The phone's widgets that list what's running, as it changes.
         scope.launch {
@@ -282,8 +291,15 @@ class LauncherContainer(private val app: Application) {
         }
     }
 
-    fun proot() = ProotBackend(paths, FakeProc.NAMES, appId = Process.myUid() to Process.myUid(), dns = { HostDns.servers(app) })
-    fun chroot(su: String) = ChrootBackend(paths, su, dns = { HostDns.servers(app) })
+    override fun proot() = ProotBackend(paths, FakeProc.NAMES, appId = Process.myUid() to Process.myUid(), dns = { HostDns.servers(app) })
+    override fun chroot(su: String) = ChrootBackend(paths, su, dns = { HostDns.servers(app) })
+
+    /** Tessera is in front; an approval prompt then draws inside it rather than in its own window. */
+    override val visible: Boolean get() = LauncherApplication.visible
+
+    override fun openApprovals(context: android.content.Context, title: String) = ApprovalActivity.ask(context, title)
+
+    override fun closeApprovals(context: android.content.Context) = ApprovalActivity.dismiss(context)
 
     /**
      * Agents' hands. Started once the app does: a socket in app storage, bound into every
@@ -291,6 +307,14 @@ class LauncherContainer(private val app: Application) {
      */
     val agent: com.daryan.tessera.agent.AgentBridge by lazy {
         com.daryan.tessera.agent.AgentBridge(app, this)
+    }
+
+    init {
+        // Services and receivers Android builds by class name reach the graph through this.
+        com.daryan.tessera.container.ContainerGraph.host = this
+        // The system starts the notification receivers by class name; they reach the sessions here.
+        SessionBridge.mediaCommand = { id, command -> sessions.mediaCommand(id, command) }
+        SessionBridge.notificationDismissed = { id, notification -> sessions.notificationDismissed(id, notification) }
     }
 
     companion object {

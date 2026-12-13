@@ -4,7 +4,6 @@
 package com.daryan.tessera.input
 
 import android.view.KeyEvent
-import com.daryan.tessera.MouseButton
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull

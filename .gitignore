@@ -7,3 +7,7 @@ keystore.properties
 /build/
 /app/build/
 /app/.cxx/
+/core/build/
+/container/build/
+/labs/build/
+/agent/build/

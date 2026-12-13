@@ -3,7 +3,7 @@
 
 package com.daryan.tessera.ui
 
-import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.core.PermissionManifest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

@@ -126,6 +126,9 @@ fi
 
 printf '%s\n' "$BINDS" | while IFS=: read -r src dst mode; do
   [ -n "$src" ] && [ -e "$src" ] || continue
+  # Resolve once, before the checks and the mount, so a symlinked or swapped path cannot point
+  # somewhere other than the one the grant was approved for.
+  src=$(readlink -f -- "$src" 2>/dev/null) || continue
   if [ -d "$src" ]; then mkdir -p "$R$dst"; else mkdir -p "$R$(dirname "$dst")"; touch "$R$dst"; fi
   share "$src" "$R$dst" "$mode"
 done

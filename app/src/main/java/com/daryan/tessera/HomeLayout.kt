@@ -4,7 +4,7 @@
 package com.daryan.tessera
 
 import android.content.Context
-import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.core.PermissionManifest
 import com.daryan.tessera.ui.customIconColors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow

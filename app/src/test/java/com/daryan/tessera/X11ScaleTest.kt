@@ -4,6 +4,7 @@
 package com.daryan.tessera
 
 import org.junit.Assert.assertEquals
+import com.daryan.tessera.core.X11Scale
 import org.junit.Test
 
 class X11ScaleTest {

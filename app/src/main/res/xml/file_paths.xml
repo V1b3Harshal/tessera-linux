@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The Files tab's transfer folder: what it copies out of Linux for Android apps. And the
-     phone's own storage, for a file there that a Linux app hands to an Android one
-     (AndroidHandoff): handed over where it is, to the one app the user picks. -->
+<!-- Files handed to Android apps come only from Tessera's own transfer folder. Never a whole
+     external path: one URI grant would then reach every file on shared storage. -->
 <paths>
     <cache-path name="transfer" path="files-transfer/" />
-    <external-path name="phone" path="." />
 </paths>

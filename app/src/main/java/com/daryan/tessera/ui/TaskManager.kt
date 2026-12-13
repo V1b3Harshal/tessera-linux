@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.daryan.tessera.container.GuestProcess
+import com.daryan.tessera.ui.common.ConfirmDialog
 
 /** CPU, memory and process count across [processes], or for one session's. */
 data class Load(val cpu: Float, val memory: Long, val count: Int) {
@@ -270,17 +271,14 @@ fun SessionLoad(processes: List<GuestProcess>, onEndProcess: (GuestProcess) -> U
         }
     }
     ending?.let { p ->
-        AlertDialog(
-            onDismissRequest = { ending = null },
-            title = { Text("End ${p.name}?") },
-            text = {
-                Text(
-                    "Process ${p.pid}${if (p.root) ", running as root" else ""}. It's asked to quit, then stopped if it doesn't. " +
-                        "Ending a helper (the window manager, D-Bus) can take the app down with it.",
-                )
-            },
-            confirmButton = { TextButton(onClick = { ending = null; onEndProcess(p) }) { Text("End task", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { ending = null }) { Text("Cancel") } },
+        ConfirmDialog(
+            title = "End ${p.name}?",
+            text = "Process ${p.pid}${if (p.root) ", running as root" else ""}. It's asked to quit, then stopped " +
+                "if it doesn't. Ending a helper (the window manager, D-Bus) can take the app down with it.",
+            confirmLabel = "End task",
+            danger = true,
+            onConfirm = { onEndProcess(p) },
+            onDismiss = { ending = null },
         )
     }
 }

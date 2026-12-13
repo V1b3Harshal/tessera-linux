@@ -107,9 +107,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.daryan.tessera.LauncherTab
-import com.daryan.tessera.SHORTCUTS_TAB
-import com.daryan.tessera.Shortcut
-import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.core.SHORTCUTS_TAB
+import com.daryan.tessera.core.Shortcut
+import com.daryan.tessera.core.PermissionManifest
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalFoundationApi::class)

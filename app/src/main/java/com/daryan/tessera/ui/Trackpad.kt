@@ -65,8 +65,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.daryan.tessera.CastState
-import com.daryan.tessera.MouseButton
+import com.daryan.tessera.desktop.CastState
+import com.daryan.tessera.input.MouseButton
 import com.daryan.tessera.X11Actions
 import com.daryan.tessera.input.InputSink
 import kotlinx.coroutines.Job

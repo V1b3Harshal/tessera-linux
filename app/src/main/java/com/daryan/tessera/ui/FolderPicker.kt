@@ -36,7 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.daryan.tessera.Shortcut
+import com.daryan.tessera.core.Shortcut
 import com.daryan.tessera.files.FileBrowser
 import com.daryan.tessera.files.FileEntry
 

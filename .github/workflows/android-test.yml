@@ -1,0 +1,133 @@
+# Runs the instrumentation tests nightly on an emulator.
+#
+# The unit suite and lint already gate every push in build.yml; these tests lay out Compose and
+# start the real launcher, which needs a device, so they cannot run in a normal push job in a
+# useful time. They still compile on every push (build.yml builds the AndroidTest APK), so a
+# broken test is caught there and only its *result* waits for this job.
+name: Android tests
+
+on:
+  schedule:
+    # Nightly, after the main build has had a chance to publish its caches.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-test
+  cancel-in-progress: true
+
+env:
+  NDK_VERSION: 29.0.14206865
+
+jobs:
+  connected:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          for try in 1 2 3; do
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "cmake;3.31.6" > /dev/null && break
+            [ "$try" = 3 ] && exit 1
+            sleep 10
+          done
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "X11_REV=$(git -C third_party/termux-x11 rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      # Same inputs as build.yml, so the nightly run reuses whatever that job already cached.
+      - name: Cache PRoot
+        id: proot
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/jniLibs
+          key: proot-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/proot/**') }}
+      - name: Build PRoot
+        if: steps.proot.outputs.cache-hit != 'true'
+        run: scripts/proot/build.sh
+
+      - name: Cache X server
+        id: x11
+        uses: actions/cache@v4
+        with:
+          path: build/x11
+          key: x11-${{ hashFiles('scripts/x11/**') }}-${{ env.X11_REV }}
+      - name: Build X server
+        if: steps.x11.outputs.cache-hit != 'true'
+        run: scripts/x11/build-native.sh
+
+      - name: Cache GPU driver
+        id: gpu
+        uses: actions/cache@v4
+        with:
+          path: build/gpu
+          key: gpu-${{ hashFiles('scripts/gpu/**') }}
+      - name: Build GPU driver
+        if: steps.gpu.outputs.cache-hit != 'true'
+        run: |
+          sudo --preserve-env=PATH scripts/gpu/build-mesa.sh
+          sudo chown -R "$(id -u):$(id -g)" build/gpu
+
+      - name: Cache USB bridge
+        id: usb
+        uses: actions/cache@v4
+        with:
+          path: build/usb
+          key: usb-${{ hashFiles('scripts/usb/**') }}
+      - name: Build USB bridge
+        if: steps.usb.outputs.cache-hit != 'true'
+        run: |
+          sudo --preserve-env=PATH scripts/usb/build-usb.sh
+          sudo chown -R "$(id -u):$(id -g)" build/usb
+
+      - name: Cache theme pack
+        id: theme
+        uses: actions/cache@v4
+        with:
+          path: build/theme
+          key: theme-${{ hashFiles('scripts/theme/**') }}
+      - name: Build theme pack
+        if: steps.theme.outputs.cache-hit != 'true'
+        run: scripts/theme/build-theme.sh
+
+      # KVM lets the x86_64 emulator boot in minutes instead of not at all.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Instrumentation tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          # Matches minSdk's neighbourhood: the launcher's own surface, not a new platform.
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          script: ./gradlew --console=plain connectedDebugAndroidTest
+
+      - name: Test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-report
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/

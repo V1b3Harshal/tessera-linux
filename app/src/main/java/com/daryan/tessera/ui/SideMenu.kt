@@ -30,8 +30,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
-import com.daryan.tessera.BackendMode
+import com.daryan.tessera.core.BackendMode
 import com.daryan.tessera.container.Privilege
+import com.daryan.tessera.ui.common.SwitchRow
 
 /** What the side menu's header and rows show. */
 data class MenuStatus(
@@ -53,7 +54,7 @@ data class MenuStatus(
 class MenuActions(
     val terminal: () -> Unit,
     val rootShell: () -> Unit,
-    /** Turns MCP on or off; turning it on also allows every tool. */
+    /** Turns MCP on or off; destructive tools still ask unless the user allowed them. */
     val mcp: (Boolean) -> Unit,
     /** Installs, starts or allows Shizuku, whichever is next. */
     val shizuku: () -> Unit,
@@ -98,7 +99,7 @@ fun SideMenu(status: MenuStatus, actions: MenuActions) {
             Heading("Access")
             SwitchRow(
                 "MCP",
-                if (status.mcp) "Agents can use every Tessera tool" else "Off: agents can't reach Tessera",
+                if (status.mcp) "Agents can use Tessera's tools (destructive ones ask)" else "Off: agents can't reach Tessera",
                 status.mcp,
                 actions.mcp,
             )
@@ -156,30 +157,6 @@ private fun Heading(text: String) {
 
 @Composable
 private fun Divider() = HorizontalDivider(Modifier.padding(horizontal = 28.dp, vertical = 8.dp))
-
-@Composable
-private fun SwitchRow(
-    title: String,
-    detail: String,
-    checked: Boolean,
-    onChecked: (Boolean) -> Unit,
-    enabled: Boolean = true,
-) {
-    NavigationDrawerItem(
-        label = {
-            Column {
-                Text(title, color = MaterialTheme.colorScheme.onSurface)
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        },
-        icon = {
-            Switch(checked = checked, onCheckedChange = onChecked, enabled = enabled)
-        },
-        selected = false,
-        onClick = { if (enabled) onChecked(!checked) },
-        modifier = Modifier.padding(horizontal = 12.dp),
-    )
-}
 
 @Composable
 private fun Item(

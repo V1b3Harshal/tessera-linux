@@ -5,15 +5,16 @@ package com.daryan.tessera.files
 
 import com.daryan.tessera.container.ContainerBackend
 import com.daryan.tessera.container.ContainerPaths
-import com.daryan.tessera.container.FsGrant
+import com.daryan.tessera.core.FsGrant
 import com.daryan.tessera.container.GuestShell
-import com.daryan.tessera.container.PermissionManifest
-import com.daryan.tessera.container.Permissions
-import com.daryan.tessera.container.shellQuote
-import com.daryan.tessera.store.DesktopEntry
+import com.daryan.tessera.core.PermissionManifest
+import com.daryan.tessera.core.Permissions
+import com.daryan.tessera.core.shellQuote
+import com.daryan.tessera.core.DesktopEntry
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import com.daryan.tessera.container.FlatpakBundleInfo
 
 /** One file or folder as the Files tab shows it. Paths are guest paths. */
 data class FileEntry(
@@ -41,9 +42,6 @@ data class FileEntry(
 
 /** What a .deb file installs. */
 data class DebInfo(val pkg: String, val version: String, val summary: String)
-
-/** The app in a .flatpak file (a bundle): its id, and the processor and branch it was built for. */
-data class FlatpakBundleInfo(val id: String, val arch: String, val branch: String)
 
 /** An AppImage: the processor it's for ([com.daryan.tessera.container.AppImages.abi]), or null when it isn't a program. */
 data class AppImageInfo(val abi: String?)
@@ -335,7 +333,7 @@ class GuestFiles private constructor(
      */
     suspend fun flatpakBundleInfo(path: String): FlatpakBundleInfo? {
         val r = shell.run("head -c 4194304 -- ${q(path)} | grep -a -o -m 1 -E 'app/[A-Za-z0-9_.-]+/[A-Za-z0-9_]+/[A-Za-z0-9_.-]+' | head -n 1")
-        return parseBundleRef(r.text)
+        return com.daryan.tessera.container.parseBundleRef(r.text)
     }
 
     /** The first bytes of the AppImage at [path], read as a program's header. */
@@ -406,12 +404,6 @@ class GuestFiles private constructor(
         const val DEB_STAGING = "/var/tmp/tessera-debs"
         private const val MAX_ICON = 2 * 1024 * 1024
 
-        /** "app/org.gnome.Loupe/aarch64/stable" as a [FlatpakBundleInfo]; null for anything else. */
-        internal fun parseBundleRef(text: String): FlatpakBundleInfo? {
-            val parts = text.trim().lineSequence().firstOrNull()?.trim()?.split('/') ?: return null
-            if (parts.size != 4 || parts[0] != "app" || !com.daryan.tessera.container.Flatpak.validId(parts[1])) return null
-            return FlatpakBundleInfo(parts[1], parts[2], parts[3])
-        }
         private val MIME = Regex("[a-z0-9.+-]+/[A-Za-z0-9.+_-]+")
 
         /** find's -printf: type, type behind a link, size, mtime, mode, owner, group, path, link. */

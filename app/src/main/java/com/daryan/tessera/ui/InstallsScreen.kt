@@ -56,9 +56,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.daryan.tessera.store.JobState
-import com.daryan.tessera.store.QueueAction
-import com.daryan.tessera.store.QueueJob
+import com.daryan.tessera.container.store.JobState
+import com.daryan.tessera.container.store.QueueAction
+import com.daryan.tessera.container.store.QueueJob
 
 /**
  * Every install and removal: the one running, those waiting their turn, and what's finished,

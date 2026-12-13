@@ -35,12 +35,17 @@ android {
 
     defaultConfig {
         applicationId = "com.daryan.tessera"
-        minSdk = 24
+        // 26, not 24: sessions and stores already use java.nio.file and the timed Process
+        // APIs, which do not exist below Android 8 and crashed there on first use.
+        minSdk = 26
         // Deliberately 28: from 29 on, SELinux forbids exec() of files in the app's data dir,
         // which is where the rootfs lives. Same trade-off as Termux; blocks Play Store, not F-Droid.
         targetSdk = 28
         versionCode = 31
         versionName = "0.16.0"
+
+        // The nightly androidTest job drives the real app through androidx.test.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=none" } }
@@ -65,7 +70,7 @@ android {
             // F-Droid signs what it builds itself: -Ptessera.unsigned leaves the APK unsigned.
             signingConfig = when {
                 project.hasProperty("tessera.unsigned") -> null
-                else -> signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+                else -> signingConfigs.findByName("release")
             }
         }
         // A release build with the debug key, for trying performance on a phone that has a debug
@@ -137,9 +142,33 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     // .tar.xz theme archives (Linux themes are mostly shared that way).
     implementation(libs.xz)
+    implementation(project(":core"))
+    implementation(project(":container"))
+    implementation(project(":labs"))
+    implementation(project(":agent"))
     implementation(project(":lorie"))
     implementation(libs.termux.terminal.view)
     implementation(libs.termux.terminal.emulator)
 
     testImplementation(libs.junit)
+    // android.jar's org.json stubs throw in unit tests; this is the real thing.
+    testImplementation(libs.org.json)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
+}
+
+// A release APK must carry a real release key. The debug key is allowed only for the `profile`
+// variant (and for CI without secrets), so a debug-signed "release" can never be mistaken for an
+// official build or silently install over one. F-Droid passes -Ptessera.unsigned and signs itself.
+gradle.taskGraph.whenReady {
+    val wantsRelease = allTasks.any { it.name == "assembleRelease" || it.name == "bundleRelease" }
+    if (wantsRelease && releaseKey == null && !project.hasProperty("tessera.unsigned")) {
+        throw GradleException(
+            "Release build has no signing key. Add keystore.properties or TESSERA_KEYSTORE* env vars, " +
+                "pass -Ptessera.unsigned (F-Droid signs itself), or build :assembleProfile for a " +
+                "debug-key local install.",
+        )
+    }
 }

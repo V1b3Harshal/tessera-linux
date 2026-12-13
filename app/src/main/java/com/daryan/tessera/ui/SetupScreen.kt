@@ -22,6 +22,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.daryan.tessera.container.PhantomLimit
+import com.daryan.tessera.ui.common.ConfirmDialog
 import com.daryan.tessera.container.Privilege
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -88,60 +89,19 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.File
-import com.daryan.tessera.BackendMode
+import com.daryan.tessera.core.BackendMode
 import com.daryan.tessera.container.Distro
 import com.daryan.tessera.container.HostStatus
 import com.daryan.tessera.container.InstallState
+import com.daryan.tessera.core.Permissions
 
 private enum class ItemState { Done, Todo, Warn }
 
 @Composable
 fun SetupScreen(
-    status: HostStatus?,
-    mode: BackendMode,
-    install: InstallState,
+    state: SetupState,
+    actions: SetupActions,
     padding: PaddingValues,
-    onMode: (BackendMode) -> Unit,
-    onRefresh: () -> Unit,
-    onInstall: () -> Unit,
-    onCancelInstall: () -> Unit,
-    onLiftPhantomLimit: () -> Unit,
-    /** Whether chroot mode's Linux system is being deleted, and what deletes it. */
-    removingLinux: Boolean,
-    onRemoveLinux: (restoreLimit: Boolean) -> Unit,
-    /** Opens the one terminal updater: check, update, repair, clean, tools. */
-    onOpenLinuxUpdater: () -> Unit = {},
-    /** The optional command-line tools: what's installed, and an install under way. */
-    linuxTools: com.daryan.tessera.LauncherViewModel.LinuxToolState = com.daryan.tessera.LauncherViewModel.LinuxToolState(),
-    onRefreshLinuxTools: () -> Unit = {},
-    onInstallLinuxTool: (String, Boolean) -> Unit = { _, _ -> },
-    diagnosticsEnabled: Boolean,
-    onDiagnostics: (Boolean) -> Unit,
-    /** Puts the notes and recent session logs on the clipboard, for any assistant. */
-    onCopyDiagnostics: () -> Unit,
-    /** The last structured state snapshot, and how writing it went. */
-    readiness: com.daryan.tessera.container.ReadinessSnapshot? = null,
-    diagnosticsStatus: com.daryan.tessera.LauncherViewModel.DiagnosticsStatus = com.daryan.tessera.LauncherViewModel.DiagnosticsStatus(),
-    onRefreshDiagnostics: () -> Unit = {},
-    /** Whether MCP is on: one switch for the whole bridge. */
-    mcp: Boolean = false,
-    onMcp: (Boolean) -> Unit = {},
-    onShowIntro: () -> Unit,
-    /** A backup or restore under way, and what starts one (#19). */
-    backup: com.daryan.tessera.LauncherViewModel.BackupProgress? = null,
-    onBackup: () -> Unit = {},
-    /** Restores the backup at this URI. */
-    onRestore: (android.net.Uri) -> Unit = {},
-    /** Opens Android's file picker for a backup anywhere on the phone. */
-    onPickFile: () -> Unit = {},
-    /** su and Shizuku: what can run a command above the app's own identity. */
-    privilege: Privilege.Status? = null,
-    onAllowShizuku: () -> Unit = {},
-    /** How many apps see phone storage inside Linux, and whether Android's own grant is on. */
-    phoneStorageApps: Int = 0,
-    storagePermission: Boolean = true,
-    onSharePhoneStorage: () -> Unit = {},
-    onRequestStoragePermission: () -> Unit = {},
 ) {
     LazyColumn(
         contentPadding = PaddingValues(
@@ -158,28 +118,28 @@ fun SetupScreen(
         item {
             SetupItem(
                 state = when {
-                    !storagePermission -> ItemState.Todo
-                    phoneStorageApps > 0 -> ItemState.Done
+                    !state.storagePermission -> ItemState.Todo
+                    state.phoneStorageApps > 0 -> ItemState.Done
                     else -> ItemState.Warn
                 },
                 title = "Phone files in Linux",
                 body = buildString {
-                    append(if (storagePermission) "Android storage: granted." else "Android storage: not granted.")
-                    append(if (phoneStorageApps > 0) "\n$phoneStorageApps app${if (phoneStorageApps == 1) "" else "s"} see them at /home/user/Phone." else "\nNo app shares phone storage yet.")
+                    append(if (state.storagePermission) "Android storage: granted." else "Android storage: not granted.")
+                    append(if (state.phoneStorageApps > 0) "\n${state.phoneStorageApps} app${if (state.phoneStorageApps == 1) "" else "s"} see them at /home/user/Phone." else "\nNo app shares phone storage yet.")
                 },
             ) {
-                if (!storagePermission) {
+                if (!state.storagePermission) {
                     Spacer(Modifier.height(8.dp))
-                    Button(onClick = onRequestStoragePermission) { Text("Allow Android storage") }
+                    Button(onClick = actions.onRequestStoragePermission) { Text("Allow Android storage") }
                 }
-                if (phoneStorageApps == 0) {
+                if (state.phoneStorageApps == 0) {
                     Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = onSharePhoneStorage) { Text("Share with every app") }
+                    TextButton(onClick = actions.onSharePhoneStorage) { Text("Share with every app") }
                 }
             }
         }
         item {
-            val s = privilege
+            val s = state.privilege
             val context = LocalContext.current
             val su = s?.su
             val z = s?.shizuku
@@ -204,7 +164,7 @@ fun SetupScreen(
                         TextButton(onClick = { Privilege.openInstall(context, Privilege.OMNI_URL) }) { Text("Omni") }
                     }
                     Privilege.ShizukuState.Stopped -> FilledTonalButton(onClick = { Privilege.openApp(context) }) { Text("Start Shizuku") }
-                    Privilege.ShizukuState.NeedsPermission -> FilledTonalButton(onClick = onAllowShizuku) { Text("Allow in Shizuku") }
+                    Privilege.ShizukuState.NeedsPermission -> FilledTonalButton(onClick = actions.onAllowShizuku) { Text("Allow in Shizuku") }
                     Privilege.ShizukuState.Shell, Privilege.ShizukuState.Root -> TextButton(onClick = { Privilege.openApp(context) }) { Text("Shizuku settings") }
                     else -> Unit
                 }
@@ -216,15 +176,15 @@ fun SetupScreen(
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 listOf(BackendMode.PROOT, BackendMode.CHROOT).forEachIndexed { i, m ->
                     SegmentedButton(
-                        selected = mode == m,
-                        onClick = { onMode(m) },
-                        enabled = m == BackendMode.PROOT || status?.su != null,
+                        selected = state.mode == m,
+                        onClick = { actions.onMode(m) },
+                        enabled = m == BackendMode.PROOT || state.status?.su != null,
                         shape = SegmentedButtonDefaults.itemShape(i, 2),
                     ) { Text(m.short, maxLines = 1) }
                 }
             }
         }
-        if (status == null) {
+        if (state.status == null) {
             item {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp)) {
                     ContainedLoadingIndicator(Modifier.size(56.dp))
@@ -235,31 +195,31 @@ fun SetupScreen(
             return@LazyColumn
         }
         item {
-            val chroot = mode == BackendMode.CHROOT
-            val installed = if (chroot) status.chrootRootfs == true else status.prootRootfs
+            val chroot = state.mode == BackendMode.CHROOT
+            val installed = if (chroot) state.status.chrootRootfs == true else state.status.prootRootfs
             SetupItem(
                 state = if (installed) ItemState.Done else ItemState.Todo,
                 title = if (chroot) "Debian (chroot)" else "Debian (PRoot)",
                 body = when {
                     installed -> "Installed. Updates, repairs and caches are in the terminal updater above."
-                    chroot && status.chrootRootfs == null -> "Root wasn't granted. Allow Tessera in your root manager, then ask again."
-                    install is InstallState.Failed -> "Install failed: ${install.message}"
-                    install.running -> "Installing Debian. You can leave the app."
+                    chroot && state.status.chrootRootfs == null -> "Root wasn't granted. Allow Tessera in your root manager, then ask again."
+                    state.install is InstallState.Failed -> "Install failed: ${state.install.message}"
+                    state.install.running -> "Installing Debian. You can leave the app."
                     chroot -> "About ${Distro.DEBIAN.downloadMb} MB, installed as root at /data/local/linux/debian."
                     else -> "About ${Distro.DEBIAN.downloadMb} MB to download."
                 },
             ) {
-                if (chroot && status.chrootRootfs == null) {
-                    FilledTonalButton(onClick = onRefresh, modifier = Modifier.padding(top = 8.dp)) {
+                if (chroot && state.status.chrootRootfs == null) {
+                    FilledTonalButton(onClick = actions.onRefresh, modifier = Modifier.padding(top = 8.dp)) {
                         Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Ask for root again")
                     }
                 } else if (!installed) {
-                    InstallControls(install, if (chroot) status.su != null else status.prootBinary, onInstall, onCancelInstall)
+                    InstallControls(state.install, if (chroot) state.status.su != null else state.status.prootBinary, actions.onInstall, actions.onCancelInstall)
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FilledTonalButton(onClick = onOpenLinuxUpdater) {
+                        FilledTonalButton(onClick = actions.onOpenLinuxUpdater) {
                             Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("Check and update")
@@ -269,12 +229,12 @@ fun SetupScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (chroot) RemoveLinux(removingLinux, onRemoveLinux)
+                        if (chroot) RemoveLinux(state.removingLinux, actions.onRemoveLinux)
                     }
                 }
             }
         }
-        if (status.prootBinary.not() && mode == BackendMode.PROOT) {
+        if (state.status.prootBinary.not() && state.mode == BackendMode.PROOT) {
             item {
                 SetupItem(
                     state = ItemState.Warn,
@@ -283,37 +243,41 @@ fun SetupScreen(
                 )
             }
         }
-        if ((if (mode == BackendMode.CHROOT) status.chrootRootfs == true else status.prootRootfs)) {
-            item { LinuxToolsItem(linuxTools, onRefreshLinuxTools, onInstallLinuxTool, onOpenLinuxUpdater) }
+        if ((if (state.mode == BackendMode.CHROOT) state.status.chrootRootfs == true else state.status.prootRootfs)) {
+            item { LinuxToolsItem(state.linuxTools, actions.onRefreshLinuxTools, actions.onInstallLinuxTool, actions.onOpenLinuxUpdater) }
         }
 
         item { SectionLabel("Agent") }
         item {
             SetupItem(
-                state = if (mcp) ItemState.Done else ItemState.Todo,
+                state = if (state.mcp) ItemState.Done else ItemState.Todo,
                 title = "MCP",
-                body = if (mcp) "On: any MCP agent can use every Tessera tool." else "Off: agents can't reach Tessera.",
+                body = if (state.mcp) {
+                    "On: agents in Linux can call Tessera's tools. Destructive ones still ask unless allowed."
+                } else {
+                    "Off: agents can't reach Tessera. Turn on to let a harness in Linux call Tessera's tools."
+                },
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                    Switch(checked = mcp, onCheckedChange = onMcp)
+                    Switch(checked = state.mcp, onCheckedChange = actions.onMcp)
                     Spacer(Modifier.width(12.dp))
-                    Text(if (mcp) "On" else "Off")
+                    Text(if (state.mcp) "On" else "Off")
                 }
             }
         }
-        if (mcp) item { AgentConnectCard() }
+        if (state.mcp) item { AgentConnectCard() }
 
         item {
-            val chroot = mode == BackendMode.CHROOT
-            val installed = if (chroot) status.chrootRootfs == true else status.prootRootfs
-            BackupItem(chroot, installed, install.running, backup, onBackup, onRestore, onPickFile)
+            val chroot = state.mode == BackendMode.CHROOT
+            val installed = if (chroot) state.status.chrootRootfs == true else state.status.prootRootfs
+            BackupItem(chroot, installed, state.install.running, state.backup, actions.onBackup, actions.onRestore, actions.onPickFile)
         }
-        if (status.phantomProcessLimit) {
-            item { PhantomProcessItem(rooted = status.su != null, onLift = onLiftPhantomLimit) }
+        if (state.status.phantomProcessLimit) {
+            item { PhantomProcessItem(rooted = state.status.su != null, onLift = actions.onLiftPhantomLimit) }
         }
         item {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                FilledTonalButton(onClick = onRefresh, modifier = Modifier.padding(top = 8.dp)) {
+                FilledTonalButton(onClick = actions.onRefresh, modifier = Modifier.padding(top = 8.dp)) {
                     Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Check again")
@@ -343,7 +307,7 @@ private fun AndroidPermissionsCard() {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { revision++ }
     fun granted(permission: String) =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
-    val storage = granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+    val storage = com.daryan.tessera.files.StorageAccess.readable(context)
     val microphone = granted(Manifest.permission.RECORD_AUDIO)
     val bluetooth = granted(Manifest.permission.BLUETOOTH) || granted("android.permission.BLUETOOTH_CONNECT")
     val usage = runCatching {
@@ -355,7 +319,7 @@ private fun AndroidPermissionsCard() {
     val rows = remember(revision, storage, microphone, bluetooth, usage) {
         listOf(
             PermissionRowState("Files and media", "Read and write the phone's shared storage", storage) {
-                ask.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
+                ask.launch(com.daryan.tessera.files.StorageAccess.all())
             },
             PermissionRowState("Microphone", "For Linux apps that record sound", microphone) {
                 ask.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
@@ -440,6 +404,7 @@ private fun BackupItem(
     onPickFile: () -> Unit,
 ) {
     val context = LocalContext.current
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     var choosing by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<android.net.Uri?>(null) }
     var confirmRestore by remember { mutableStateOf(false) }
@@ -509,7 +474,7 @@ private fun BackupItem(
                                         Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
                                             android.text.format.Formatter.formatShortFileSize(context, file.length()) + " · " +
-                                                java.text.SimpleDateFormat("d MMM yyyy, HH:mm", java.util.Locale.getDefault())
+                                                java.text.SimpleDateFormat("d MMM yyyy, HH:mm", configuration.locales[0])
                                                     .format(java.util.Date(file.lastModified())),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -537,20 +502,15 @@ private fun BackupItem(
     }
     val chosen = pending
     if (confirmRestore && chosen != null) {
-        AlertDialog(
-            onDismissRequest = { confirmRestore = false },
-            title = { Text("Replace this Linux system?") },
-            text = {
-                Text(
-                    "Restoring deletes the Linux system installed now, its apps and everything in its " +
-                        "home folder, and puts the backup's in its place. Files on the phone's own " +
-                        "storage aren't touched. The system is updated afterwards.",
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { confirmRestore = false; onRestore(chosen) }) { Text("Restore") }
-            },
-            dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancel") } },
+        ConfirmDialog(
+            title = "Replace this Linux system?",
+            text = "Restoring deletes the Linux system installed now, its apps and everything in its " +
+                "home folder, and puts the backup's in its place. Files on the phone's own " +
+                "storage aren't touched. The system is updated afterwards.",
+            confirmLabel = "Restore",
+            danger = true,
+            onConfirm = { onRestore(chosen) },
+            onDismiss = { confirmRestore = false },
         )
     }
 }
@@ -804,10 +764,12 @@ private fun AgentConnectCard() {
                 copied = true
             }) { Text(if (copied) "Copied" else "Copy command") }
             Text(
-                "The server gets its tools, instructions and skill from Tessera over a socket. MCP is " +
-                    "a standard, so every MCP-capable harness works, including one released after this " +
-                    "app; only where each harness keeps its server list differs. Tessera never installs, " +
-                    "updates or removes agents.",
+                "The server gets its tools, instructions and skill from Tessera over a socket. While " +
+                    "MCP is on, the socket and its credential are reachable from inside the Linux " +
+                    "container: treat any Linux app as able to call Tessera's tools. Destructive " +
+                    "calls ask you first unless you allowed them. MCP is a standard, so every " +
+                    "MCP-capable harness works; only where each harness keeps its server list " +
+                    "differs. Tessera never installs, updates or removes agents.",
                 style = MaterialTheme.typography.bodySmall,
                 color = c.onSurfaceVariant,
             )

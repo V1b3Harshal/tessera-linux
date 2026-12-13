@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +49,7 @@ import com.daryan.tessera.container.DisplayServer
 import com.daryan.tessera.container.RunningSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.daryan.tessera.core.PermissionManifest
 
 /** Lines a log shows before it is opened. */
 private const val PREVIEW_LINES = 8
@@ -56,7 +58,7 @@ private val ANSI = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]|\u001B[()][0-9A-B]|\r")
 
 @Composable
 fun SessionsScreen(
-    sessions: List<RunningSession>,
+    sessions: androidx.compose.runtime.State<List<RunningSession>>,
     padding: PaddingValues,
     onOpen: (String) -> Unit,
     onStop: (String) -> Unit,
@@ -66,8 +68,8 @@ fun SessionsScreen(
     onCloseAll: () -> Unit = {},
     onEndProcess: (GuestProcess) -> Unit = {},
     /** What an ended session said it was missing, when a package would bring it. */
-    missingFor: (RunningSession) -> com.daryan.tessera.store.Missing? = { null },
-    onInstallMissing: (com.daryan.tessera.container.PermissionManifest, com.daryan.tessera.store.Missing) -> Unit = { _, _ -> },
+    missingFor: (RunningSession) -> com.daryan.tessera.container.store.Missing? = { null },
+    onInstallMissing: (com.daryan.tessera.core.PermissionManifest, com.daryan.tessera.container.store.Missing) -> Unit = { _, _ -> },
     /** Linux screens that are up right now; each opens in AVNC. */
     displays: List<DisplayServer.State> = emptyList(),
     onOpenDisplay: (DisplayServer.State) -> Unit = {},
@@ -81,10 +83,11 @@ fun SessionsScreen(
     viewerInstalled: Boolean? = null,
     onInstallViewer: () -> Unit = {},
 ) {
-    val ids = sessions.map { it.session.id }.toSet()
+    val runningNow by sessions
+    val ids = runningNow.map { it.session.id }.toSet()
     // Linux work that isn't an app the user opened: the Files tab's shells, apt.
     val background = processes.orEmpty().filter { it.session !in ids }.groupBy { it.session }
-    if (sessions.isEmpty() && background.isEmpty() && displays.isEmpty()) {
+    if (runningNow.isEmpty() && background.isEmpty() && displays.isEmpty()) {
         EmptyState(
             title = "No sessions running",
             body = "Open an app from Apps, or start a screen here. Everything stays here when you leave.",
@@ -105,7 +108,7 @@ fun SessionsScreen(
         item(key = "summary") {
             TaskSummary(
                 processes,
-                running = sessions.count { it.running },
+                running = runningNow.count { it.running },
                 onCloseAll = onCloseAll,
                 modifier = Modifier.animateItem(),
             )
@@ -125,7 +128,7 @@ fun SessionsScreen(
                 )
             }
         }
-        items(sessions.asReversed(), key = { it.session.id }) { s ->
+        items(runningNow.asReversed(), key = { it.session.id }) { s ->
             val mine = processes?.filter { it.session == s.session.id }
             SessionCard(s, mine, onOpen, onStop, onDismiss, onEndProcess, missingFor(s), onInstallMissing, Modifier.animateItem())
         }
@@ -180,6 +183,15 @@ private fun ScreenCard(
                 )
                 Spacer(Modifier.width(8.dp))
                 FilledTonalButton(onClick = onNew, enabled = !starting && stopping == null) { Text("New screen") }
+            }
+            if (displays.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Apps on one screen trust each other: any of them can read the others' windows, " +
+                        "clipboard and keys. Keep unrelated apps on separate screens.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             if (viewerInstalled == false) {
                 Spacer(Modifier.height(12.dp))
@@ -255,8 +267,8 @@ private fun SessionCard(
     onStop: (String) -> Unit,
     onDismiss: (String) -> Unit,
     onEndProcess: (GuestProcess) -> Unit,
-    missing: com.daryan.tessera.store.Missing?,
-    onInstallMissing: (com.daryan.tessera.container.PermissionManifest, com.daryan.tessera.store.Missing) -> Unit,
+    missing: com.daryan.tessera.container.store.Missing?,
+    onInstallMissing: (com.daryan.tessera.core.PermissionManifest, com.daryan.tessera.container.store.Missing) -> Unit,
     modifier: Modifier,
 ) {
     Surface(
@@ -328,10 +340,17 @@ private fun SessionCard(
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun SessionLogSheet(sessions: List<RunningSession>, initial: String?, onDismiss: () -> Unit) {
+fun SessionLogSheet(
+    sessions: androidx.compose.runtime.State<List<RunningSession>>,
+    initial: String?,
+    onDismiss: () -> Unit,
+) {
+    // Deferred on purpose: the list changes on every line an app prints, and only this sheet
+    // should pay for that, not the launcher behind it.
+    val logSessions by sessions
     val context = androidx.compose.ui.platform.LocalContext.current
     var picked by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(initial) }
-    val s = sessions.firstOrNull { it.session.id == picked } ?: sessions.lastOrNull()
+    val s = logSessions.firstOrNull { it.session.id == picked } ?: logSessions.lastOrNull()
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = androidx.compose.material3.rememberBottomSheetState(
@@ -347,14 +366,18 @@ fun SessionLogSheet(sessions: List<RunningSession>, initial: String?, onDismiss:
             )
             return@ModalBottomSheet
         }
-        val text = s.log.replace(ANSI, "").trim().ifEmpty { "${s.app.name} printed nothing." }
+        // A running session appends output continuously; without the key the whole log is
+        // stripped and split again on every frame the sheet draws.
+        val text = remember(s.session.id, s.log) {
+            s.log.replace(ANSI, "").trim().ifEmpty { "${s.app.name} printed nothing." }
+        }
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
-            if (sessions.size > 1) {
+            if (logSessions.size > 1) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(bottom = 12.dp),
                 ) {
-                    sessions.asReversed().forEach { o ->
+                    logSessions.asReversed().forEach { o ->
                         androidx.compose.material3.FilterChip(
                             selected = o.session.id == s.session.id,
                             onClick = { picked = o.session.id },
@@ -375,7 +398,7 @@ fun SessionLogSheet(sessions: List<RunningSession>, initial: String?, onDismiss:
             }
             Spacer(Modifier.height(12.dp))
             // The last lines first; a tap opens all of it, selectable (Copy takes all either way).
-            val lines = text.lines()
+            val lines = remember(text) { text.lines() }
             var expanded by androidx.compose.runtime.saveable.rememberSaveable(s.session.id) { androidx.compose.runtime.mutableStateOf(false) }
             val box = Modifier
                 .fillMaxWidth()

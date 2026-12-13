@@ -4,7 +4,6 @@
 package com.daryan.tessera.input
 
 import android.view.KeyEvent
-import com.daryan.tessera.MouseButton
 
 /**
  * The bytes a USB or Bluetooth host expects from a mouse and a keyboard.

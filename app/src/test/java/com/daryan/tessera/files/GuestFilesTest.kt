@@ -9,7 +9,7 @@ import com.daryan.tessera.container.ContainerPaths
 import com.daryan.tessera.container.Enforcement
 import com.daryan.tessera.container.GuestShell
 import com.daryan.tessera.container.LaunchSpec
-import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.core.PermissionManifest
 import com.daryan.tessera.container.Session
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals

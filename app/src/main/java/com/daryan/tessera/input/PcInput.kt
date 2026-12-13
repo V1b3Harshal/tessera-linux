@@ -3,6 +3,7 @@
 
 package com.daryan.tessera.input
 
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -93,7 +94,7 @@ class PcInput(private val context: Context, private val su: String?) {
     }
 
     val usbSupported get() = UsbHidSink.supported(su)
-    val bluetoothSupported get() = BtHidSink.supported(context)
+    val bluetoothSupported get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && BtHidSink.supported(context)
 
     /** True once reports are actually going somewhere. */
     val ready get() = sink?.connected == true
@@ -151,11 +152,11 @@ class PcInput(private val context: Context, private val su: String?) {
             },
             onHostChanged = { device ->
                 main.post {
-                    host = device?.name
+                    host = device?.let { name(it) }
                     status = if (device == null) {
                         "Waiting for a PC to connect."
                     } else {
-                        "Connected to ${device.name ?: "the PC"}."
+                        "Connected to ${name(device)}."
                     }
                 }
             },
@@ -175,10 +176,18 @@ class PcInput(private val context: Context, private val su: String?) {
         }, 8000)
     }
 
+    /**
+     * A device's name. BLUETOOTH_CONNECT is enforced from targetSdk 31, and this build targets
+     * 28, so the legacy grant is all there is; a refusal still must not crash the screen.
+     */
+    @SuppressLint("MissingPermission")
+    private fun name(device: BluetoothDevice): String = runCatching { device.name }.getOrNull() ?: "the PC"
+
     /** Asks a PC this phone is paired with to take it as its mouse and keyboard. */
     fun connect(device: BluetoothDevice) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         val bt = sink as? BtHidSink ?: return
-        status = "Connecting to ${runCatching { device.name }.getOrNull() ?: "the PC"}…"
+        status = "Connecting to ${name(device)}…"
         bt.connectTo(device)
     }
 

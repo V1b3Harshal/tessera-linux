@@ -8,7 +8,7 @@
 
 Firefox, GIMP, VS Code, LibreOffice, all of Debian **and Flathub** on Android, each with its own
 icon, its own window and its own card in Recents, running on the phone's GPU and wearing the
-phone's own colors. No terminal setup, no VNC, no guides to follow.
+phone's own colors. No terminal setup, no VNC needed for apps, no guides to follow.
 
 [![Build](https://github.com/V1b3Harshal/tessera-linux/actions/workflows/build.yml/badge.svg)](https://github.com/V1b3Harshal/tessera-linux/actions/workflows/build.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
@@ -37,9 +37,12 @@ phone's own colors. No terminal setup, no VNC, no guides to follow.
 >   installed on first launch. Firefox, GIMP, htop and xterm are no longer shortcuts; xterm is
 >   the desktop's GUI terminal.
 >
-> The APK is debug-signed. Uninstall the official Tessera first, then install from
+> The release APK is signed with the fork's key or, for CI builds without release secrets, built
+> as the `profile` variant (release-optimized, debug-signed). Uninstall the official Tessera
+> first, then install from
 > [Releases](https://github.com/V1b3Harshal/tessera-linux/releases/latest). Everything else
-> is upstream, unchanged.
+> is upstream, unchanged apart from the fork's documented additions (`agent/`, GPU driver,
+> Material debloat Labs).
 
 <table>
 <tr>

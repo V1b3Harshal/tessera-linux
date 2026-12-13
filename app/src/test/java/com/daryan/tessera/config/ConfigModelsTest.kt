@@ -7,6 +7,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.daryan.tessera.core.config.AptSource
+import com.daryan.tessera.core.config.AptSources
+import com.daryan.tessera.core.config.EnvironmentFile
+import com.daryan.tessera.core.config.HostsFile
+import com.daryan.tessera.core.config.RcLine
+import com.daryan.tessera.core.config.ResolvConf
+import com.daryan.tessera.core.config.ShellRc
+import com.daryan.tessera.core.config.unquoteShell
 
 class ConfigModelsTest {
     // Debian trixie's /etc/profile, verbatim.

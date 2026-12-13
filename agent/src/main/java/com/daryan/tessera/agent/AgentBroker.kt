@@ -1,0 +1,204 @@
+// Copyright (C) 2026 Daryan Kamaran Karim
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package com.daryan.tessera.agent
+
+import android.util.Log
+import com.daryan.tessera.container.ContainerPaths
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * What a request means, apart from how it arrived. [AgentBridge] owns the socket, the client
+ * threads and token authentication; it hands each parsed request here with the session it
+ * already derived from the token. Kept apart so the protocol rules can be tested without I/O.
+ */
+internal class AgentBroker(private val bridge: AgentBridge) {
+    suspend fun dispatch(request: JSONObject, session: String?): JSONObject {
+        val id = request.opt("id")
+        val method = request.optString("method")
+        // A request without "api" is a v1 client: the field was not there when v1 shipped.
+        (request.opt("api") as? Number)?.let { api ->
+            preflightError(method, api.toInt(), null, false)?.let { return error(id, -32600, it) }
+        }
+        return try {
+            when (method) {
+                "hello" -> ok(id, hello())
+                "ping" -> ok(id, JSONObject().put("ok", true).put("revision", bridge.registry.revision()))
+                "tools/list" -> ok(id, bridge.registry.manifest(bridge.disabledTools()))
+                "tools/call" -> {
+                    val params = request.optJSONObject("params") ?: JSONObject()
+                    val name = params.optString("name")
+                    val arguments = params.optJSONObject("arguments") ?: JSONObject()
+                    preflightError(method, null, name, name in bridge.disabledTools())?.let {
+                        return error(id, -32602, it)
+                    }
+                    val tool = bridge.registry.get(name)
+                        ?: return error(id, -32601, "Unknown tool $name")
+                    // Elevation is per call: apps.launch is routine, but apps.launch root=true is not.
+                    if (tool.destructive || tool.escalates(arguments)) {
+                        approvalProblem(tool, arguments, session)?.let { return error(id, -32000, it) }
+                    }
+                    val result = tool.handler(arguments, AgentCall(bridge.context, session, name))
+                    ok(id, JSONObject().put("result", jsonOf(result)).put("isError", false))
+                }
+                "resources/list" -> ok(id, JSONObject().put("resources", resources()))
+                "resources/read" -> {
+                    val uri = request.optJSONObject("params")?.optString("uri").orEmpty()
+                    val text = readResource(uri, session)
+                    ok(
+                        id,
+                        JSONObject().put(
+                            "contents",
+                            JSONArray().put(JSONObject().put("uri", uri).put("mimeType", "application/json").put("text", text)),
+                        ),
+                    )
+                }
+                "prompts/list" -> ok(id, JSONObject().put("prompts", AgentPrompts.list()))
+                "prompts/get" -> {
+                    val params = request.optJSONObject("params") ?: JSONObject()
+                    val name = params.optString("name")
+                    val prompt = AgentPrompts.get(name, params.optJSONObject("arguments") ?: JSONObject())
+                        ?: return error(id, -32602, "Unknown prompt $name")
+                    ok(id, prompt)
+                }
+                else -> error(id, -32601, "Unknown method $method")
+            }
+        } catch (t: Throwable) {
+            Log.w(AgentBridge.TAG, "tool failed: $method", t)
+            error(id, -32000, t.message ?: t.toString())
+        }
+    }
+
+    /**
+     * Whether this destructive call may run, or the reason it may not. Read-only tools never
+     * come here. The user's policy wins over the tool's own `destructive` hint: a tool they set
+     * to Allow runs without a prompt, one they set to Deny never runs, and Ask waits for the UI.
+     */
+    private suspend fun approvalProblem(tool: AgentTool, arguments: JSONObject, session: String?): String? {
+        val permissions = bridge.permissions
+        when (permissions.access(tool.name)) {
+            ToolAccess.DENY -> return "${tool.name} is blocked in Tessera \u2192 Agent permissions"
+            ToolAccess.ALLOW -> return null
+            ToolAccess.ASK -> Unit
+        }
+        if (permissions.isGrantedForSession(tool.name)) return null
+        val request = ApprovalRequest(
+            id = APPROVALS.incrementAndGet().toLong(),
+            tool = tool.name,
+            title = tool.title,
+            description = tool.description,
+            // JSONObject escapes "/" as "\/"; a path reads better as it was written.
+            arguments = arguments.toString(2).replace("\\/", "/"),
+            sessionId = session,
+        )
+        bridge.approvals.ask(request)
+        val decision = try {
+            withTimeoutOrNull(APPROVAL_TIMEOUT_MS) { request.answer.await() }
+        } finally {
+            bridge.approvals.done(request)
+        }
+        return when (decision) {
+            ApprovalDecision.ONCE -> null
+            ApprovalDecision.SESSION -> {
+                permissions.grantSession(tool.name)
+                null
+            }
+            ApprovalDecision.ALWAYS -> {
+                permissions.setAccess(tool.name, ToolAccess.ALLOW)
+                null
+            }
+            ApprovalDecision.DENY, null -> "The user did not allow ${tool.name}"
+        }
+    }
+
+    fun hello(): JSONObject = JSONObject()
+        .put("protocol", PROTOCOL)
+        .put("api", API_VERSION)
+        .put("revision", bridge.registry.revision())
+        .put("version", bridge.versionName())
+        .put("guestDir", ContainerPaths.AGENT_GUEST)
+        .put("tools", bridge.registry.toolsJson(bridge.disabledTools()))
+        .put("resources", resources())
+        .put("instructions", bridge.registry.instructions(disabled = bridge.disabledTools()))
+        .put("config", bridge.config())
+        .put("state", bridge.stateText().take(MAX_STATE))
+
+    private fun resources(): JSONArray = JSONArray().apply {
+        put(resource("tessera://state", "Phone state", "How this phone and its Linux system are set up right now."))
+        put(resource("tessera://capabilities", "Capabilities", "Every tool this Tessera build exposes, with its schema."))
+        put(resource("tessera://changelog", "Changelog", "Tools added or changed, newest first, since earlier runs."))
+        put(resource("tessera://apps", "Apps", "Launchable Linux apps and shortcuts, with their permissions."))
+        put(resource("tessera://info", "Info", "Tessera version, Android version, privilege and backend."))
+        put(resource("tessera://doctor", "Doctor", "The live setup check: bridge, guest, displays, harnesses, Android killers."))
+    }
+
+    private fun resource(uri: String, name: String, description: String) = JSONObject()
+        .put("uri", uri)
+        .put("name", name)
+        .put("description", description)
+        .put("mimeType", "application/json")
+
+    private suspend fun readResource(uri: String, session: String?): String = when (uri) {
+        "tessera://state" -> bridge.stateText()
+        "tessera://capabilities" -> bridge.registry.manifest().toString(2)
+        "tessera://changelog" -> bridge.changelog().toString(2)
+        "tessera://apps" -> callForResource("apps.list", JSONObject(), session)
+        "tessera://info" -> callForResource("tessera.info", JSONObject(), session)
+        "tessera://doctor" -> callForResource("tessera.doctor", JSONObject(), session)
+        else -> throw IllegalArgumentException("Unknown resource $uri")
+    }
+
+    private suspend fun callForResource(name: String, args: JSONObject, session: String?): String {
+        val tool = bridge.registry.get(name) ?: throw IllegalArgumentException("Unknown tool $name")
+        return jsonOf(tool.handler(args, AgentCall(bridge.context, session, name))).toString()
+    }
+
+    companion object {
+        private const val PROTOCOL = 1
+
+        /**
+         * The Agent API this build speaks. Separate from [PROTOCOL]: the transport framing can
+         * stay still while the request and result shapes change, and a shim built against an
+         * older app has to learn it is talking to a newer one before it sends a call.
+         */
+        const val API_VERSION = 1
+
+        /** A client may ask for any API this build still answers: v1 up to [API_VERSION]. */
+        fun apiCompatible(clientApi: Int): Boolean = clientApi in 1..API_VERSION
+
+        /** Why [clientApi] cannot be served, or null when it can. */
+        fun apiMismatch(clientApi: Int): String? = when {
+            apiCompatible(clientApi) -> null
+            clientApi < 1 -> "Agent API $clientApi is not valid; this Tessera speaks 1..$API_VERSION"
+            else -> "Agent API $clientApi is newer than this Tessera, which speaks 1..$API_VERSION; update Tessera"
+        }
+
+        /**
+         * The refusals that need no registry or socket: an API this build cannot serve, or a
+         * tool the user turned off. Pure so it can be tested on the JVM; [dispatch] calls it at
+         * the same points the checks always ran. Unknown methods and tools stay [dispatch]'s
+         * job because they need the registry.
+         */
+        fun preflightError(method: String, api: Int?, name: String?, disabled: Boolean): String? {
+            api?.let { apiMismatch(it)?.let { message -> return message } }
+            if (method == "tools/call" && disabled) return "$name is turned off in Tessera's agent config"
+            return null
+        }
+
+        fun ok(id: Any?, result: JSONObject): JSONObject =
+            JSONObject().put("jsonrpc", "2.0").put("id", id ?: JSONObject.NULL).put("result", result)
+
+        fun error(id: Any?, code: Int, message: String): JSONObject =
+            JSONObject().put("jsonrpc", "2.0").put("id", id ?: JSONObject.NULL)
+                .put("error", JSONObject().put("code", code).put("message", message))
+
+        private const val MAX_STATE = 24_000
+
+        /** How long an approval prompt waits before the call is refused. */
+        private const val APPROVAL_TIMEOUT_MS = 180_000L
+        private val APPROVALS = AtomicInteger(4200)
+    }
+}

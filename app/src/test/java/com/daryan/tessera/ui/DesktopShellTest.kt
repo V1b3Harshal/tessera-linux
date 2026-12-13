@@ -3,10 +3,10 @@
 
 package com.daryan.tessera.ui
 
-import com.daryan.tessera.container.FlatpakRef
-import com.daryan.tessera.container.PermissionManifest
-import com.daryan.tessera.container.Permissions
-import com.daryan.tessera.container.XWindow
+import com.daryan.tessera.core.FlatpakRef
+import com.daryan.tessera.core.PermissionManifest
+import com.daryan.tessera.core.Permissions
+import com.daryan.tessera.core.XWindow
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

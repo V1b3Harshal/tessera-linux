@@ -25,7 +25,7 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.daryan.tessera.MainActivity
-import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.core.PermissionManifest
 
 /** Icons for apps on the phone's own home screen, which start them through the launcher. */
 object HomeShortcuts {

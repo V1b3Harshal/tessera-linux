@@ -14,6 +14,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -138,15 +139,16 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.daryan.tessera.container.DesktopItem
-import com.daryan.tessera.container.PermissionManifest
+import com.daryan.tessera.core.PermissionManifest
 import com.daryan.tessera.container.RunningSession
-import com.daryan.tessera.container.XWindow
+import com.daryan.tessera.core.XWindow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+import com.daryan.tessera.core.X11Scale
 
 /** What a desktop's dock, Start menu and icons ask of its session; see X11Window. */
 interface DesktopActions {
@@ -383,7 +385,7 @@ fun DesktopShell(actions: DesktopActions) {
         }
     }
 
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     val dropTarget = remember(actions) {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
@@ -1095,8 +1097,8 @@ private fun QuickSettings(actions: DesktopActions, onDone: () -> Unit) {
                 onValueChange = { scale = it },
                 // The screen changes size once the slider rests, not on every step.
                 onValueChangeFinished = { actions.setScale(scale.roundToInt()) },
-                valueRange = com.daryan.tessera.X11Scale.MIN.toFloat()..com.daryan.tessera.X11Scale.MAX.toFloat(),
-                steps = (com.daryan.tessera.X11Scale.MAX - com.daryan.tessera.X11Scale.MIN) / 25 - 1,
+                valueRange = com.daryan.tessera.core.X11Scale.MIN.toFloat()..com.daryan.tessera.core.X11Scale.MAX.toFloat(),
+                steps = (com.daryan.tessera.core.X11Scale.MAX - com.daryan.tessera.core.X11Scale.MIN) / 25 - 1,
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {

@@ -51,3 +51,20 @@ must run under a foreground service (step 1.4) or downloads stall with DNS timeo
 
 PRoot is GPL-2.0-or-later and talloc is LGPL-3.0-or-later. Together with Termux:X11's server
 (GPL-3.0) later, the app is distributed under GPL-3.0-or-later.
+
+## Release ABIs (D5)
+
+The APK ships one fat package for `arm64-v8a`, `armeabi-v7a` and `x86_64`; no ABI splits:
+
+- The three binaries together are a few megabytes, far below the cost of a split matrix, and
+  F-Droid already signs each artifact per ABI if it ever does split.
+- `armeabi-v7a` keeps 32-bit devices working, including a 32-bit guest inside a 64-bit PRoot
+  (`libproot-loader32.so` is bundled for that). Dropping it saves little and breaks 32-bit
+  distributions that are still the smallest valid rootfs.
+- `x86_64` is for the emulator and for ChromeOS/Android-x86; it is not a phone ABI and never
+  appears in the release notes.
+- `arm64-v8a` is the supported phone target: every device since Android 9 is 64-bit and the GPU
+  driver (`scripts/gpu`) is built for it only.
+
+Anything new must be verified on a 16 KiB page-size device before it ships in the fat APK; the
+checks live in `docs/threat-models.md` §17.
