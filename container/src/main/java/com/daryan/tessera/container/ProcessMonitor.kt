@@ -44,39 +44,68 @@ data class GuestProcess(
 const val HELPERS = "tessera"
 
 /**
- * Samples Tessera's processes every [intervalMs]: every process running as the app's uid
- * (except the app itself), and, with [su] (chroot mode), those running as root that carry
- * [SESSION_ENV] or [HELPER_ENV], read by a root reader started once rather than asking su
- * again every sample. Nothing Tessera started is left out: orphaned helpers whose parent is
- * long gone show up too, under [HELPERS].
+ * Samples Tessera's processes every [intervalMs] once it has settled: every process running as
+ * the app's uid (except the app itself), and, with [su] (chroot mode), those running as root
+ * that carry [SESSION_ENV] or [HELPER_ENV], read by a root reader started once rather than
+ * asking su again every sample. Nothing Tessera started is left out: orphaned helpers whose
+ * parent is long gone show up too, under [HELPERS].
+ *
+ * A [watch] can be collected again after it was cancelled, as the task manager's tab is left
+ * and reopened: the root reader and the previous CPU times survive it, and [close] is what ends
+ * the reader.
  */
-class ProcessMonitor(private val su: String?, private val intervalMs: Long = 5000) {
+class ProcessMonitor(private val su: String?, private val intervalMs: Long = 10_000) : Closeable {
     private val ticksPerSecond = runCatching { Os.sysconf(OsConstants._SC_CLK_TCK) }.getOrDefault(100L).coerceAtLeast(1)
     private val pageSize = runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) }.getOrDefault(4096L)
+
+    /** Kept between collections: asking su again on every visit was a visible pause. */
+    private var reader: RootReader? = null
+    private var readerFailed = false
+
+    /** Last sample's CPU times, kept too, so the first sample after a visit isn't all zeroes. */
+    private val last = HashMap<Int, Pair<Long, Long>>()
 
     /** Raw fields for one process, before CPU is worked out. */
     internal data class Raw(val pid: Int, val session: String, val stat: String, val statm: String, val uid: Int, val cmdline: String)
 
     fun watch(): Flow<List<GuestProcess>> = flow {
-        val reader = su?.let { runCatching { RootReader(it, android.os.Process.myUid()) }.getOrNull() }
-        val last = HashMap<Int, Pair<Long, Long>>()
-        try {
-            while (true) {
-                val now = System.nanoTime()
-                val raws = merge(reader?.let { r -> runCatching { r.sample() }.getOrNull() }.orEmpty() + readOwn())
-                val seen = HashSet<Int>()
-                val list = raws.mapNotNull { raw ->
-                    seen += raw.pid
-                    parse(raw, now, last)
-                }
-                last.keys.retainAll(seen)
-                emit(attribute(list))
-                delay(intervalMs)
+        var sample = 0
+        while (true) {
+            val now = System.nanoTime()
+            val raws = merge(rootSample() + readOwn())
+            val seen = HashSet<Int>()
+            val list = raws.mapNotNull { raw ->
+                seen += raw.pid
+                parse(raw, now, last)
             }
-        } finally {
-            reader?.close()
+            last.keys.retainAll(seen)
+            emit(attribute(list))
+            // Two quick passes give the first CPU reading something to compare against; after
+            // that the tab is mostly being read, so the /proc pass (hundreds of forks) waits.
+            delay(if (sample++ < 2) 1_000 else intervalMs)
         }
     }.flowOn(Dispatchers.IO)
+
+    /** The root side of one sample, or empty where root isn't allowed or the shell has died. */
+    private fun rootSample(): List<Raw> {
+        val command = su ?: return emptyList()
+        if (reader == null && !readerFailed) {
+            reader = runCatching { RootReader(command, android.os.Process.myUid()) }.getOrNull()
+            readerFailed = reader == null
+        }
+        val r = reader ?: return emptyList()
+        return runCatching { r.sample() }.getOrElse {
+            runCatching { r.close() }
+            reader = null
+            readerFailed = true
+            emptyList()
+        }
+    }
+
+    override fun close() {
+        runCatching { reader?.close() }
+        reader = null
+    }
 
     /** What the app can see without root: every process running as its own uid but itself. */
     private fun readOwn(proc: File = File("/proc")): List<Raw> {
@@ -167,20 +196,29 @@ class ProcessMonitor(private val su: String?, private val intervalMs: Long = 500
              * and the app's own uid can carry [SESSION_ENV] or [HELPER_ENV], so every other
              * process on the phone is skipped before its environ is read. Fields are split by
              * \037, records by newlines; END closes a sample.
+             *
+             * It forks as little as it can: one `ps` for every pid and uid, and a builtin read
+             * of each candidate's environ. Asking `stat` about each of the phone's ~900
+             * processes and `grep`/`tr` about each root one cost a fork apiece, and a sample
+             * took fifteen seconds — the task manager spent them "measuring".
              */
             private fun script(appUid: Int): String = """
                 while read -r _; do
-                  for d in /proc/[0-9]*; do
-                    u=${'$'}(stat -c %u "${'$'}d" 2>/dev/null) || continue
-                    case "${'$'}u" in 0|$appUid) ;; *) continue ;; esac
-                    grep -a -q -e '$SESSION_ENV=' -e '$HELPER_ENV=' "${'$'}d/environ" 2>/dev/null || continue
-                    s=${'$'}(tr '\000' '\n' < "${'$'}d/environ" 2>/dev/null | grep -a -m1 "^$SESSION_ENV=" | cut -d= -f2-)
-                    st=${'$'}(cat "${'$'}d/stat" 2>/dev/null) || continue
-                    sm=${'$'}(cat "${'$'}d/statm" 2>/dev/null)
+                  ps -A -o PID=,UID= | while read -r pid uid; do
+                    case "${'$'}uid" in 0|$appUid) ;; *) continue ;; esac
+                    env=
+                    { read -r env < "/proc/${'$'}pid/environ"; } 2>/dev/null
+                    case "${'$'}env" in
+                      *"$SESSION_ENV="*|*"$HELPER_ENV="*) ;;
+                      *) continue ;;
+                    esac
+                    s=${'$'}(tr '\000' '\n' < "/proc/${'$'}pid/environ" 2>/dev/null | grep -a -m1 "^$SESSION_ENV=" | cut -d= -f2-)
+                    st=${'$'}(cat "/proc/${'$'}pid/stat" 2>/dev/null) || continue
+                    sm=${'$'}(cat "/proc/${'$'}pid/statm" 2>/dev/null)
                     # Through cat: toybox tr reading the cmdline of a process that has just
                     # exited never returns, and kept a core busy long after the app was gone.
-                    cl=${'$'}(cat "${'$'}d/cmdline" 2>/dev/null | tr '\000\n' '  ')
-                    printf '%s\037%s\037%s\037%s\037%s\037%s\n' "${'$'}{d#/proc/}" "${'$'}s" "${'$'}st" "${'$'}sm" "${'$'}u" "${'$'}cl"
+                    cl=${'$'}(cat "/proc/${'$'}pid/cmdline" 2>/dev/null | tr '\000\n' '  ')
+                    printf '%s\037%s\037%s\037%s\037%s\037%s\n' "${'$'}pid" "${'$'}s" "${'$'}st" "${'$'}sm" "${'$'}uid" "${'$'}cl"
                   done
                   echo END
                 done

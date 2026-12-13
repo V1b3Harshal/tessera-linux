@@ -312,17 +312,22 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val appResults = remember(apps, appQuery.text) { searchApps(apps, appQuery.text.toString()) }
     // The task manager samples only while Sessions is on screen. It reads as root wherever root
     // has been granted, to see what runs as root (chroot apps, and Tessera's own root helpers,
-    // which outlive a switch to PRoot mode).
+    // which outlive a switch to PRoot mode). The last sample outlives the tab, so coming back
+    // shows numbers at once instead of "Measuring…", and the monitor outlives it too, so the
+    // root reader is kept rather than asked for again on every visit.
     val monitorSu = if (mode != BackendMode.PROOT || vm.rootGranted) status?.su else null
+    val processSamples = remember { mutableStateOf<List<com.daryan.tessera.container.GuestProcess>?>(null) }
+    val monitor = remember(monitorSu) { com.daryan.tessera.container.ProcessMonitor(monitorSu) }
+    androidx.compose.runtime.DisposableEffect(monitor) { onDispose { monitor.close() } }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    val processes by androidx.compose.runtime.produceState<List<com.daryan.tessera.container.GuestProcess>?>(null, destination, monitorSu, lifecycle) {
-        value = null
-        if (destination != Destination.Sessions) return@produceState
+    LaunchedEffect(destination, monitor, lifecycle) {
+        if (destination != Destination.Sessions) return@LaunchedEffect
         // Only while it's on screen: a launcher left in the background kept sampling, as root.
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-            com.daryan.tessera.container.ProcessMonitor(monitorSu).watch().collect { value = it }
+            monitor.watch().collect { processSamples.value = it }
         }
     }
+    val processes by processSamples
     val messageScope = rememberCoroutineScope()
     val filesMessage: (String) -> Unit = { m -> messageScope.launch { snackbar.showSnackbar(m) } }
     /** A passing message with an Undo, for the things a tap can take back. */
