@@ -32,4 +32,6 @@ dependencies {
     implementation(libs.termux.terminal.emulator)
     // TerminalSettings exposes its style as a StateFlow, so consumers see coroutines too.
     api(libs.kotlinx.coroutines.android)
+
+    testImplementation(libs.junit)
 }
