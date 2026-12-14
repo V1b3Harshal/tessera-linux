@@ -116,6 +116,7 @@ fun SettingsScreen(
     onUpdateChecks: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenUpdate: () -> Unit,
+    onOpenDoctor: () -> Unit,
     onClose: () -> Unit,
 ) {
     val back = rememberBackSwipe(onBack = onClose)
@@ -275,6 +276,11 @@ fun SettingsScreen(
             }
 
             Group("Tessera") {
+                Row(
+                    LauncherIcons.Bug, "Health check",
+                    "Check the bridge, Linux and the displays, and repair what is broken. The same checks an agent runs",
+                    onClick = onOpenDoctor,
+                )
                 val release = updates.available
                 Row(
                     Icons.Rounded.Refresh,

@@ -220,9 +220,16 @@ internal fun LauncherDialogs(
             onUpdateChecks = vm.updates::setEnabled,
             onCheckUpdates = { vm.updates.check(force = true) },
             onOpenUpdate = { updates.available?.let { onOpenLink(it.url) } },
+            onOpenDoctor = { ui.showDoctor = true },
             onClose = { ui.showSettings = false },
         )
     } }
+
+    AnimatedVisibility(
+        visible = ui.showDoctor,
+        enter = slideInVertically(motion.defaultSpatialSpec()) { it } + fadeIn(motion.defaultEffectsSpec()),
+        exit = slideOutVertically(motion.fastSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec()),
+    ) { PageShown { DoctorScreen(onClose = { ui.showDoctor = false }) } }
 
     agentApproval?.let { request ->
         AgentApprovalDialog(request = request, onAnswer = vm::answerAgentApproval)

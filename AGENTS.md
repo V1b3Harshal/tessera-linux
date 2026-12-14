@@ -73,6 +73,9 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 adb shell am start -n com.daryan.tessera/.MainActivity
 ```
 
+Settings → Health check shows the same answers `tessera.doctor` gives, with a Repair button
+(`AgentDoctor` in `agent/AgentDoctor.kt` is the one implementation both call).
+
 Then drive the bridge directly instead of the UI. The app exposes a Unix socket
 and gives every launch its own token (S0-1: no shared credential):
 

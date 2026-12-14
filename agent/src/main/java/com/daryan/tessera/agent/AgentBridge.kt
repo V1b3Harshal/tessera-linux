@@ -100,6 +100,34 @@ class AgentBridge(
     /** Read once per call by [Privilege][com.daryan.tessera.container.Privilege]. */
     val su: String? get() = HostProbe.SU_PATHS.firstOrNull { File(it).exists() }
 
+    /** The backend the launcher last chose: PRoot unless Setup switched to chroot. */
+    private fun mode(): BackendMode = runCatching {
+        BackendMode.valueOf(
+            context.getSharedPreferences("launcher", Context.MODE_PRIVATE)
+                .getString("backend_mode", null)!!,
+        )
+    }.getOrDefault(BackendMode.PROOT)
+
+    suspend fun backend(): Pair<com.daryan.tessera.container.ContainerBackend, Boolean> {
+        val probe = withContext(Dispatchers.IO) { HostProbe(container.paths).probe() }
+        val backend = when (mode()) {
+            BackendMode.PROOT -> container.proot()
+            BackendMode.CHROOT -> probe.su?.let { container.chroot(it) }
+        } ?: throw IllegalStateException("The ${mode().label} backend is not ready; start a Linux app once")
+        return backend to (mode() != BackendMode.PROOT)
+    }
+
+    /**
+     * One script in a one-shot guest shell, at the backend the launcher chose. The setup tools and
+     * the launcher's Health check both run their guest-side checks through here.
+     */
+    suspend fun guest(script: String): com.daryan.tessera.container.GuestShell.Result {
+        val (b, root) = backend()
+        return com.daryan.tessera.container.GuestShell.startOneShot(
+            b, container.paths, "setup", root = root, network = true,
+        ).use { it.run(script) }
+    }
+
     fun start() {
         if (!enabled(context)) return
         if (!running.compareAndSet(false, true)) return

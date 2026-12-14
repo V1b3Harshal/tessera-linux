@@ -49,6 +49,9 @@ internal class LauncherUi {
 
     var showSettings: Boolean by mutableStateOf(false)
 
+    /** Settings, Health check: the doctor's answers with a Repair button. */
+    var showDoctor: Boolean by mutableStateOf(false)
+
     /** Customizing the home screen: dragging icons, its settings, and one app's icon color. */
     var editingHome: Boolean by mutableStateOf(false)
     var homeSettings: Boolean by mutableStateOf(false)
