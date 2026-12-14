@@ -10,6 +10,7 @@ import com.daryan.tessera.container.DisplayServer
 import com.daryan.tessera.container.GpuDriver
 import com.daryan.tessera.container.GuestShell
 import com.daryan.tessera.container.Provenance
+import com.daryan.tessera.core.BackendMode
 import com.daryan.tessera.core.NativeLibraries
 import org.json.JSONArray
 import org.json.JSONObject
@@ -88,10 +89,13 @@ object AgentDoctor {
             native == 0, runCatching { NativeLibraries.state(paths.nativeLibDir) }.getOrDefault("unknown"),
             "Reinstall Tessera: the APK is missing libraries for this phone's ABI", warn = native > 0,
         )
-        val stale = paths.sessionsDir.listFiles()?.count { it.isDirectory } ?: 0
+        val stale = staleSessions(bridge)
         check(
             "sessions.stale", "Leftover session folders",
-            stale == 0, "$stale on disk", "They are swept at the next start", warn = stale > 0,
+            stale.isEmpty(),
+            if (stale.isEmpty()) "none" else stale.joinToString { it.name },
+            "tessera.repair",
+            warn = stale.isNotEmpty(),
         )
         val interrupted = runCatching {
             File(paths.filesDir, "install-journal.json").takeIf { it.isFile }?.readText()?.let {
@@ -117,15 +121,20 @@ object AgentDoctor {
             "Reinstall Linux in Setup so this install is recorded",
             warn = marker != null && provenance == null,
         )
+        // Which system the driver is in depends on the backend: chroot's is unpacked through su,
+        // and asking about the PRoot one would report a driver missing that is not even in use.
+        val chroot = bridge.backendMode == BackendMode.CHROOT
+        val system = if (chroot) "the chroot system" else "the PRoot system"
         val gpuNeeded = GpuDriver.available(bridge.context)
-        val gpuReady = !gpuNeeded || GpuDriver.installed(bridge.context, paths.prootRootfs)
+        val gpuReady = !gpuNeeded ||
+            if (chroot) GpuDriver.installedAsRoot(bridge.context) else GpuDriver.installed(bridge.context, paths.prootRootfs)
         check(
             "gpu.driver", "GPU driver",
             gpuReady,
             when {
                 !gpuNeeded -> "this phone needs no bundled driver"
-                gpuReady -> "unpacked into the PRoot system"
-                else -> "missing from the PRoot system"
+                gpuReady -> "unpacked into $system"
+                else -> "missing from $system"
             },
             "It is unpacked at the next refresh; relaunch Tessera",
             warn = !gpuReady,
@@ -265,6 +274,26 @@ object AgentDoctor {
         runCatching { bridge.repairFiles() }.onSuccess { ok("bridge shim, token and revision") }
             .onFailure { err("bridge files", it) }
 
+        // Leftover session folders: a one-shot shell's, or one a crash left behind. Chroot's are
+        // root-owned, so su does what app-side deletion cannot.
+        runCatching {
+            val stale = staleSessions(bridge)
+            var left = 0
+            for (dir in stale) {
+                dir.deleteRecursively()
+                if (dir.exists()) {
+                    val su = bridge.su
+                    if (su != null) runCatching {
+                        ProcessBuilder(su, "-c", "rm -rf -- ${com.daryan.tessera.core.shellQuote(dir.path)}")
+                            .start().waitFor()
+                    }
+                }
+                if (dir.exists()) left++
+            }
+            if (stale.isNotEmpty() && left == 0) ok("removed ${stale.size} leftover session folder(s)")
+            if (left > 0) err("session folders", IllegalStateException("$left could not be removed"))
+        }.onFailure { err("session folders", it) }
+
         // Stale displays: whatever part is left of them is stopped, then the record goes.
         runCatching {
             val stale = DisplayServer.status(bridge.container.paths, guest).filter { !it.ready }
@@ -315,6 +344,14 @@ object AgentDoctor {
             .put("errors", errors)
             .put("ok", after.healthy)
             .put("doctor", after.toJson())
+    }
+
+    /** Session folders nothing is using: a one-shot shell's, or what a crash left behind. */
+    private fun staleSessions(bridge: AgentBridge): List<File> {
+        val running = bridge.container.sessions.sessions.value.map { it.session.id }.toSet()
+        return bridge.container.paths.sessionsDir.listFiles()
+            ?.filter { it.isDirectory && it.name !in running }
+            .orEmpty()
     }
 
     /** The guest prints logs too (apt), so take the last line that is a JSON object. */

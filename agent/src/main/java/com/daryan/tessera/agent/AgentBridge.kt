@@ -101,6 +101,8 @@ class AgentBridge(
     val su: String? get() = HostProbe.SU_PATHS.firstOrNull { File(it).exists() }
 
     /** The backend the launcher last chose: PRoot unless Setup switched to chroot. */
+    val backendMode: BackendMode get() = mode()
+
     private fun mode(): BackendMode = runCatching {
         BackendMode.valueOf(
             context.getSharedPreferences("launcher", Context.MODE_PRIVATE)
