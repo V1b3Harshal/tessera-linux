@@ -225,7 +225,8 @@ fun SetupScreen(
                             Text("Check and update")
                         }
                         Text(
-                            "Opens the terminal updater: checks, installs, repairs, cleans and updates installed tools.",
+                            "Opens the terminal updater: checks and installs updates, removes what they leave behind, "
+                                + "and restarts anything still on the old libraries.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

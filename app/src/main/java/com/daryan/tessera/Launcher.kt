@@ -9,7 +9,6 @@ import com.daryan.tessera.container.ConfigStore
 import com.daryan.tessera.container.ContainerBackend
 import com.daryan.tessera.container.ContainerPaths
 import com.daryan.tessera.core.FsGrant
-import com.daryan.tessera.container.LinuxUpdate
 import com.daryan.tessera.core.PermissionManifest
 import com.daryan.tessera.container.PhoneAdb
 import com.daryan.tessera.container.Privilege
@@ -187,11 +186,19 @@ internal class Launcher(
             say("The root shell isn't available")
             return
         }
+        // The updater is a shell script in assets, not a Kotlin string: it is the one part of
+        // the app that runs on the other side of the boundary, and it reads like what it is.
+        val script = runCatching {
+            context.assets.open("updater/tessera-update.sh").bufferedReader().use { it.readText() }
+        }.getOrNull() ?: run {
+            say("The updater is missing from this build")
+            return
+        }
         val app = base.copy(
             id = "linux-updater",
             name = "Linux updater",
             description = "Update, repair and clean Debian packages",
-            exec = listOf("/bin/bash", "-lc", LinuxUpdate.menuScript()),
+            exec = listOf("/bin/bash", "-lc", script),
         )
         launch(app, reuse = false, onLaunched = onLaunched)
     }

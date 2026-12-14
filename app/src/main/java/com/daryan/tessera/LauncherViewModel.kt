@@ -61,7 +61,6 @@ import com.daryan.tessera.container.Distro
 import com.daryan.tessera.container.HostProbe
 import com.daryan.tessera.container.HostStatus
 import com.daryan.tessera.container.InstallState
-import com.daryan.tessera.container.LinuxUpdate
 import com.daryan.tessera.container.LinuxTools
 import com.daryan.tessera.core.PackageInstall
 import com.daryan.tessera.core.PermissionManifest
