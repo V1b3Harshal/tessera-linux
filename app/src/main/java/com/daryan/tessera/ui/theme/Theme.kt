@@ -4,6 +4,7 @@
 package com.daryan.tessera.ui.theme
 
 import android.app.Activity
+import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,7 +25,9 @@ import com.daryan.tessera.LauncherApplication
 import com.daryan.tessera.container.GtkThemeReader
 import com.daryan.tessera.container.LinuxTheme
 import com.daryan.tessera.container.Palette
+import com.daryan.tessera.container.PaletteSource
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -98,6 +101,43 @@ fun LauncherTheme(
         shapes = imported?.radius?.let(::shapesFrom) ?: LauncherShapes,
         content = content,
     )
+}
+
+/**
+ * A palette for Linux apps from the scheme Tessera itself is drawing, so a session's windows match
+ * the launcher around them instead of being themed from a second, parallel set of colors.
+ */
+fun paletteFrom(scheme: ColorScheme, dark: Boolean): Palette = Palette(
+    dark = dark,
+    accent = scheme.primary.rgb(),
+    onAccent = scheme.onPrimary.rgb(),
+    window = scheme.surface.rgb(),
+    onWindow = scheme.onSurface.rgb(),
+    // Content sits a step apart from the window: lighter in light mode, darker in dark.
+    view = scheme.surfaceContainerLowest.rgb(),
+    headerbar = scheme.surfaceContainer.rgb(),
+    sidebar = scheme.surfaceContainerLow.rgb(),
+    card = (if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainerLowest).rgb(),
+    popover = scheme.surfaceContainerHigh.rgb(),
+    border = scheme.outlineVariant.rgb(),
+    error = scheme.error.rgb(),
+    onError = scheme.onError.rgb(),
+)
+
+private fun Color.rgb() = toArgb() and 0xFFFFFF
+
+/**
+ * The launcher's colors for the runtime: the same scheme [LauncherTheme] picks, so a Linux app's
+ * header bars and Tessera's own are painted from one palette.
+ */
+fun paletteSource(context: Context): PaletteSource = PaletteSource { dark, dynamic ->
+    val scheme = when {
+        dynamic && Build.VERSION.SDK_INT >= 31 ->
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dark -> FallbackDark
+        else -> expressiveLightColorScheme()
+    }
+    paletteFrom(scheme, dark)
 }
 
 /**

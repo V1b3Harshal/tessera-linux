@@ -3,9 +3,7 @@
 
 package com.daryan.tessera.ui.labs
 
-import android.content.ComponentName
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Arrangement
@@ -88,106 +86,38 @@ class IntentDraft {
     fun sendable(): Boolean =
         action.isNotBlank() || data.isNotBlank() || component.isNotBlank() || packageName.isNotBlank()
 
-    fun build(): Intent {
-        val intent = Intent()
-        if (action.isNotBlank()) intent.action = action.trim()
-        if (data.isNotBlank()) intent.data = Uri.parse(data.trim())
-        if (type.isNotBlank()) intent.type = type.trim()
+    fun spec(): IntentSpec = IntentSpec(
+        operation = operation,
+        action = action,
+        data = data,
+        type = type,
+        component = component,
+        packageName = packageName,
+        categories = categories,
+        extras = extras,
+        flags = flags,
+    )
 
-        val namedPackage = packageName.trim()
-        if (namedPackage.isNotEmpty()) intent.setPackage(namedPackage)
-
-        val namedComponent = component.trim()
-        if (namedComponent.isNotEmpty()) {
-            // A bare class is paired with the package above rather than refused, and a leading
-            // dot is expanded the way a manifest writes a class in its own package.
-            val name = ComponentName.unflattenFromString(namedComponent)
-                ?: namedPackage.takeIf { it.isNotEmpty() }?.let { pkg ->
-                    val cls = if (namedComponent.startsWith(".")) pkg + namedComponent else namedComponent
-                    ComponentName(pkg, cls)
-                }
-            name?.let { intent.component = it }
-        }
-
-        categories.split(',', ' ', '\n')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .forEach { intent.addCategory(it) }
-
-        extras.forEach { extra ->
-            if (extra.key.isBlank()) return@forEach
-            // An extra that will not parse is left out rather than sent as the string that would
-            // not parse: the app on the other side will not say it received the wrong type.
-            when (extra.type) {
-                ExtraType.STRING -> intent.putExtra(extra.key, extra.value)
-                ExtraType.INT -> extra.value.trim().toIntOrNull()?.let { intent.putExtra(extra.key, it) }
-                ExtraType.LONG -> extra.value.trim().toLongOrNull()?.let { intent.putExtra(extra.key, it) }
-                ExtraType.FLOAT -> extra.value.trim().toFloatOrNull()?.let { intent.putExtra(extra.key, it) }
-                ExtraType.DOUBLE -> extra.value.trim().toDoubleOrNull()?.let { intent.putExtra(extra.key, it) }
-                ExtraType.BOOLEAN -> extra.value.trim().toBooleanStrictOrNull()?.let { intent.putExtra(extra.key, it) }
-            }
-        }
-
-        flags.forEach { intent.addFlags(it) }
-        return intent
-    }
+    fun build(): Intent = spec().build()
 
     fun load() {
-        // `Intent.parseUri` only reads the intent scheme behind an `intent:` prefix; the bare
-        // `#Intent;…;end` form that automation tools emit would otherwise load as a VIEW of the
-        // whole string.
-        val text = uri.trim()
-        val normalized = if (text.startsWith("#Intent;")) "intent:$text" else text
-        val parsed = runCatching { Intent.parseUri(normalized, Intent.URI_INTENT_SCHEME) }.getOrNull()
+        val parsed = IntentSpec.parse(uri)
         if (parsed == null) {
             message = "That is not an intent URI."
             return
         }
-
-        action = parsed.action.orEmpty()
-        data = parsed.dataString.orEmpty()
-        type = parsed.type.orEmpty()
-        packageName = parsed.`package`.orEmpty()
-        component = parsed.component?.flattenToString().orEmpty()
-        categories = parsed.categories?.joinToString(", ").orEmpty()
-        flags = IntentFlags.filter { parsed.flags and it.value != 0 }.map { it.value }.toSet()
-
-        val loaded = mutableListOf<Extra>()
-        parsed.extras?.keySet()?.forEach { key ->
-            when (val value = parsed.extras?.get(key)) {
-                is String -> loaded += Extra(key, ExtraType.STRING, value, nextId++)
-                is Int -> loaded += Extra(key, ExtraType.INT, value.toString(), nextId++)
-                is Long -> loaded += Extra(key, ExtraType.LONG, value.toString(), nextId++)
-                is Float -> loaded += Extra(key, ExtraType.FLOAT, value.toString(), nextId++)
-                is Double -> loaded += Extra(key, ExtraType.DOUBLE, value.toString(), nextId++)
-                is Boolean -> loaded += Extra(key, ExtraType.BOOLEAN, value.toString(), nextId++)
-            }
-        }
-        extras = loaded
+        action = parsed.action
+        data = parsed.data
+        type = parsed.type
+        packageName = parsed.packageName
+        component = parsed.component
+        categories = parsed.categories
+        flags = parsed.flags
+        extras = parsed.extras.mapIndexed { index, extra -> extra.copy(id = index + 1) }
         message = null
         warning = null
     }
 }
-
-enum class IntentOperation(val label: String) { ACTIVITY("Activity"), BROADCAST("Broadcast") }
-
-data class Extra(val key: String, val type: ExtraType, val value: String, val id: Int)
-
-enum class ExtraType { STRING, INT, LONG, FLOAT, DOUBLE, BOOLEAN }
-
-data class IntentFlag(val label: String, val value: Int)
-
-/** The flags worth reaching for; an unnamed bit is a bit the form cannot show. */
-val IntentFlags = listOf(
-    IntentFlag("Clear top", Intent.FLAG_ACTIVITY_CLEAR_TOP),
-    IntentFlag("Single top", Intent.FLAG_ACTIVITY_SINGLE_TOP),
-    IntentFlag("Clear task", Intent.FLAG_ACTIVITY_CLEAR_TASK),
-    IntentFlag("New document", Intent.FLAG_ACTIVITY_NEW_DOCUMENT),
-    IntentFlag("No animation", Intent.FLAG_ACTIVITY_NO_ANIMATION),
-    IntentFlag("Exclude from recents", Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS),
-    IntentFlag("Grant read", Intent.FLAG_GRANT_READ_URI_PERMISSION),
-    IntentFlag("Grant write", Intent.FLAG_GRANT_WRITE_URI_PERMISSION),
-)
 
 /** The form: one field per thing an intent can be. [onPick] goes to the activity list. */
 @Composable

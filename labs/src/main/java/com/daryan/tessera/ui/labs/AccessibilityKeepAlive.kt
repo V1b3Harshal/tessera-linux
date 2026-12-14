@@ -221,7 +221,7 @@ class AccessibilityKeepAliveService : Service() {
     }
 
     private fun notification() = NotificationCompat.Builder(this, CHANNEL)
-        .setSmallIcon(com.daryan.tessera.labs.R.drawable.ic_stat_terminal)
+        .setSmallIcon(com.daryan.tessera.container.R.drawable.ic_stat_terminal)
         .setContentTitle("Accessibility")
         .setContentText("Keeping pinned services switched on")
         .setOngoing(true)

@@ -18,16 +18,20 @@ Modules, in dependency order (`:app` depends on all of them):
   UI request bus the agent posts through. No Compose, no launcher graph.
 - `container/` — everything that runs Linux: backends (`ProotBackend.kt`,
   `ChrootBackend.kt`), guest shells (`GuestShell.kt`), sessions, installs and the
-  store, display servers (`DisplayServer.kt`), notifications/media/USB/backups.
-- `labs/` — the Labs screens and the phone-side work behind them (debloat, intents,
-  watchers, accessibility, Wi-Fi backups), plus the shared UI kit they draw with
-  (`ui/Icons.kt`, `ui/common/`). Its manifest declares the labs services, boot
-  receiver and `LabTriggerProvider`.
+  store, display servers (`DisplayServer.kt`), notifications/media/USB/backups. No
+  Compose: the colors it themes Linux apps with arrive as a `Palette` from the
+  launcher (`PaletteSource`), so a window and Tessera agree on the palette.
+- `labs/` — the phone-side work behind Labs (debloat, intents, watchers,
+  accessibility, Wi-Fi backups, device info, the log), with no Compose and no
+  screens. Its manifest declares the labs services, boot receiver and
+  `LabTriggerProvider`. The screens that drive it live in `app/ui/labs/`, so the
+  headless `:agent` can depend on the work without a UI toolkit.
 - `agent/` — MCP server tools (`AgentTools.kt`), setup tools (`AgentSetupTools.kt`:
   `tessera.doctor`, `tessera.repair`, `tessera.capabilities`), prompts
   (`AgentPrompts.kt`), JSON-RPC/socket bridge (`AgentBridge.kt`); talks to the
   rest through `ContainerHost`.
-- `app/src/main/java/com/daryan/tessera/` — the launcher itself: `ui/`, `MainActivity`,
+- `app/src/main/java/com/daryan/tessera/` — the launcher itself: `ui/` (the Labs
+  screens in `ui/labs/`, the shared UI kit in `ui/Icons.kt` and `ui/common/`), `MainActivity`,
   `X11Window`, `LauncherViewModel`, `LauncherContainer` (the composition root that
   implements `ContainerHost`), `files/GuestFiles.kt` (one-shot guest shells for file
   and display tools).

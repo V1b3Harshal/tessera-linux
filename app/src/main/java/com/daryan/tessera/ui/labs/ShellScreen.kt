@@ -1,7 +1,5 @@
-// Copyright (C) 2026 Daryan Kamaran Karim
-// SPDX-License-Identifier: GPL-3.0-or-later
-
 package com.daryan.tessera.ui.labs
+
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,11 +15,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -30,6 +26,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.daryan.tessera.core.ShellApp
 import com.daryan.tessera.ui.LauncherIcons
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 /**
  * Shell work goes to aShellYou, a real ADB/root shell app with OTG, wireless debugging, fastboot,

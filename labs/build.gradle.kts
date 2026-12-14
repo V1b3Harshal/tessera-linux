@@ -1,14 +1,13 @@
 plugins {
     alias(libs.plugins.android.library)
-    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
 
 /**
- * The Labs screens and the phone-side work behind them: the tools an agent (or the user) drives
- * to change Android itself — debloating, intents, watchers, accessibility, Wi-Fi backups — and
- * the shared UI kit they draw with (`ui/Icons.kt`, `ui/common/`), which the launcher uses too.
- * Its own module because the agent's tool set speaks to it, and neither should drag the launcher.
+ * The phone-side work behind Labs: the tools an agent (or the user) drives to change Android
+ * itself — debloating, intents, watchers, accessibility, Wi-Fi backups, device info, the log —
+ * with no Compose and no screens. The screens that drive it live in `:app`, so a headless client
+ * (the `:agent` MCP bridge) can depend on this module without dragging a UI toolkit in.
  */
 android {
     namespace = "com.daryan.tessera.labs"
@@ -23,10 +22,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    buildFeatures {
-        compose = true
-    }
-
     lint {
         disable += "ExpiredTargetSdkVersion"
     }
@@ -37,14 +32,10 @@ dependencies {
     implementation(project(":container"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
-    implementation(libs.androidx.activity.compose)
-
-    implementation(platform(libs.compose.bom))
-    implementation(libs.compose.ui)
-    implementation(libs.compose.material3)
-    implementation(libs.compose.material.icons.core)
 
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
+    // android.jar's org.json stubs throw in unit tests; this is the real thing.
+    testImplementation(libs.org.json)
 }

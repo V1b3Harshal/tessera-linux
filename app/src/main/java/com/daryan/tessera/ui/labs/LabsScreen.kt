@@ -62,7 +62,29 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.daryan.tessera.container.Privilege
+import com.daryan.tessera.ui.LauncherIcons
 import kotlinx.coroutines.launch
+
+/**
+ * A labs row's icon. Kept in the launcher, next to the list that draws it: the tool list the
+ * agent reads ([LabFeature]) only needs the title and the summary.
+ */
+private val LabFeature.icon: ImageVector
+    get() = when (this) {
+        LabFeature.APP_OPS -> LauncherIcons.Admin
+        LabFeature.AUTOSTART -> LauncherIcons.Restart
+        LabFeature.HIDING -> LauncherIcons.Dark
+        LabFeature.LOG -> LauncherIcons.Bug
+        LabFeature.DEVICE_INFO -> LauncherIcons.Phone
+        LabFeature.SHELL -> LauncherIcons.Terminal
+        LabFeature.ACCESSIBILITY -> LauncherIcons.Access
+        LabFeature.ACTIVITIES -> LauncherIcons.Apps
+        LabFeature.POWER -> LauncherIcons.Power
+        LabFeature.WIFI_PASSWORDS -> LauncherIcons.Wifi
+        LabFeature.INSTALL -> LauncherIcons.Install
+        LabFeature.DEBLOAT -> LauncherIcons.Tune
+        LabFeature.PERMISSIONS -> LauncherIcons.Shield
+    }
 
 /** What the Labs screens can use: su when there is one, and whether either backend works. */
 data class LabSession(val su: String?, val available: Boolean, val root: Boolean = false) {

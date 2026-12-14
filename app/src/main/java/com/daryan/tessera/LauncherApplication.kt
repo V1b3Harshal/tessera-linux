@@ -192,7 +192,11 @@ class LauncherContainer(private val app: Application) : com.daryan.tessera.conta
     override val appearance = com.daryan.tessera.container.AppearanceSettings(java.io.File(app.filesDir, "appearance.json"))
     /** Linux themes the user imported (Settings, Appearance). */
     val linuxThemes = com.daryan.tessera.container.LinuxThemes(java.io.File(app.filesDir, "themes"))
-    override val sessions = SessionManager(app, scope, paths, diagnostics, appearance, linuxThemes)
+    override val sessions = SessionManager(
+        app, scope, paths, diagnostics, appearance, linuxThemes,
+        // A Linux app is themed from the same scheme the launcher is drawing.
+        paletteSource = com.daryan.tessera.ui.theme.paletteSource(app),
+    )
     override val registry = StoreRegistry(java.io.File(app.filesDir, "apps"))
     override val installer = RootfsInstaller(
         paths, OciRegistry(), scope, Process.myUid(), Process.myUid(),

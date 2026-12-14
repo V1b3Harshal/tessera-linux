@@ -12,7 +12,7 @@ import com.daryan.tessera.ui.labs.AccessibilityKeepAlive
 import com.daryan.tessera.ui.labs.Debloat
 import com.daryan.tessera.ui.labs.Extra
 import com.daryan.tessera.ui.labs.ExtraType
-import com.daryan.tessera.ui.labs.IntentDraft
+import com.daryan.tessera.ui.labs.IntentSpec
 import com.daryan.tessera.ui.labs.IntentFlags
 import com.daryan.tessera.ui.labs.IntentOperation
 import com.daryan.tessera.ui.labs.Lab
@@ -666,55 +666,59 @@ internal fun registerAgentLabTools(bridge: AgentBridge) {
         destructive = true,
     ) { args, _ ->
         checkReady()
-        val draft = IntentDraft()
         val uri = args.optionalString("uri")
-        if (uri != null) {
-            draft.uri = uri
-            draft.load()
-            draft.message?.let { throw IllegalArgumentException(it) }
+        val spec = if (uri != null) {
+            IntentSpec.parse(uri) ?: throw IllegalArgumentException("That is not an intent URI.")
         } else {
-            draft.operation = if (args.optString("operation", "activity") == "broadcast") {
-                IntentOperation.BROADCAST
-            } else {
-                IntentOperation.ACTIVITY
-            }
-            draft.action = args.optString("action")
-            draft.data = args.optString("data")
-            draft.type = args.optString("type")
-            draft.component = args.optString("component")
-            draft.packageName = args.optString("package")
-            draft.categories = args.optString("categories")
             val extras = args.optionalString("extras")?.let { JSONArray(it) }
-            if (extras != null) {
-                draft.extras = (0 until extras.length()).map { index ->
-                    val extra = extras.getJSONObject(index)
-                    Extra(
-                        key = extra.requireString("key"),
-                        type = runCatching {
-                            ExtraType.valueOf(extra.optString("type", "string").uppercase())
-                        }.getOrDefault(ExtraType.STRING),
-                        value = extra.optString("value"),
-                        id = index + 1,
-                    )
-                }
-            }
             val flags = args.optionalString("flags")?.let { JSONArray(it) }
-            if (flags != null) {
-                draft.flags = (0 until flags.length()).mapNotNull { index ->
-                    val raw = flags.opt(index)
-                    when (raw) {
-                        is Number -> raw.toInt()
-                        is String -> IntentFlags.firstOrNull { it.label.equals(raw, true) || it.value.toString() == raw }?.value
-                        else -> null
+            IntentSpec(
+                operation = if (args.optString("operation", "activity") == "broadcast") {
+                    IntentOperation.BROADCAST
+                } else {
+                    IntentOperation.ACTIVITY
+                },
+                action = args.optString("action"),
+                data = args.optString("data"),
+                type = args.optString("type"),
+                component = args.optString("component"),
+                packageName = args.optString("package"),
+                categories = args.optString("categories"),
+                extras = if (extras == null) {
+                    emptyList()
+                } else {
+                    (0 until extras.length()).map { index ->
+                        val extra = extras.getJSONObject(index)
+                        Extra(
+                            key = extra.requireString("key"),
+                            type = runCatching {
+                                ExtraType.valueOf(extra.optString("type", "string").uppercase())
+                            }.getOrDefault(ExtraType.STRING),
+                            value = extra.optString("value"),
+                            id = index + 1,
+                        )
                     }
-                }.toSet()
-            }
+                },
+                flags = if (flags == null) {
+                    emptySet()
+                } else {
+                    (0 until flags.length()).mapNotNull { index ->
+                        when (val raw = flags.opt(index)) {
+                            is Number -> raw.toInt()
+                            is String -> IntentFlags.firstOrNull {
+                                it.label.equals(raw, true) || it.value.toString() == raw
+                            }?.value
+                            else -> null
+                        }
+                    }.toSet()
+                },
+            )
         }
-        if (!draft.sendable()) {
+        if (!spec.sendable()) {
             throw IllegalArgumentException("Nothing to send: fill in an action, data, a component or a package")
         }
-        val broadcast = draft.operation == IntentOperation.BROADCAST
-        val intent = draft.build()
+        val broadcast = spec.broadcast
+        val intent = spec.build()
         val outcome = if (broadcast) {
             LabActivities.broadcast(context, su, intent)
         } else {

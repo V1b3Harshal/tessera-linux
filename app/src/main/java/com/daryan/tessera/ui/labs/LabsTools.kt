@@ -8,23 +8,18 @@ package com.daryan.tessera.ui.labs
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material.icons.Icons
@@ -46,10 +41,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.daryan.tessera.ui.common.ConfirmDialog
-import com.daryan.tessera.container.Privilege
 import com.daryan.tessera.ui.LauncherIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -160,20 +153,6 @@ fun HidingScreen(padding: PaddingValues, session: LabSession, onBack: () -> Unit
         }
     }
 }
-
-// ---- power --------------------------------------------------------------------------
-
-public data class PowerAction(val title: String, val detail: String, val command: String, val rootOnly: Boolean = false)
-
-public val powerActions = listOf(
-    PowerAction("Reboot", "Restart the phone", "svc power reboot"),
-    PowerAction("Recovery", "Reboot into recovery", "svc power reboot recovery"),
-    PowerAction("Bootloader", "Reboot into the bootloader", "svc power reboot bootloader"),
-    PowerAction("Power off", "Turn the phone off", "svc power shutdown"),
-    PowerAction("Soft reboot", "Restart Android without the kernel", "setprop ctl.restart zygote", rootOnly = true),
-    PowerAction("Restart System UI", "Bring back a status bar that stopped drawing", "pkill -f com.android.systemui", rootOnly = true),
-    PowerAction("Screen off", "Put the display to sleep; the power button wakes it", "input keyevent 223"),
-)
 
 @Composable
 fun PowerScreen(padding: PaddingValues, session: LabSession, onBack: () -> Unit) {

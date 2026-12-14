@@ -15,10 +15,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
-import androidx.compose.ui.graphics.vector.ImageVector
 import com.daryan.tessera.container.Privilege
 import com.daryan.tessera.container.PrivilegedExecutor
-import com.daryan.tessera.ui.LauncherIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.daryan.tessera.core.Permissions
@@ -670,18 +668,18 @@ object Lab {
 data class LabApp(val packageName: String, val label: String)
 
 /** The rows of the Labs list, in the order the list sorts them. */
-enum class LabFeature(val title: String, val summary: String, val icon: ImageVector) {
-    APP_OPS("App ops", "Every permission and op the platform keeps, per app", LauncherIcons.Admin),
-    AUTOSTART("Autostart", "Stop an app from running in the background", LauncherIcons.Restart),
-    HIDING("Hiding", "Hide developer options, debugging, accessibility and private DNS", LauncherIcons.Dark),
-    LOG("Log", "The system log, as logcat writes it", LauncherIcons.Bug),
-    DEVICE_INFO("Device info", "Battery, CPU, memory and the props the system reports", LauncherIcons.Phone),
-    SHELL("Shell", "ADB and root shells, OTG and wireless debugging through aShellYou", LauncherIcons.Terminal),
-    ACCESSIBILITY("Accessibility", "The services the system is allowed to run", LauncherIcons.Access),
-    ACTIVITIES("Activities", "Open any screen an installed app declares, or send an intent", LauncherIcons.Apps),
-    POWER("Power", "Reboot, recovery, bootloader, power off", LauncherIcons.Power),
-    WIFI_PASSWORDS("WiFi passwords", "The saved networks and the keys behind the dots", LauncherIcons.Wifi),
-    INSTALL("Install", "Install an APK with the flags a terminal would need a cable for", LauncherIcons.Install),
-    DEBLOAT("Debloater", "Remove or freeze what the vendor preinstalled, with UAD's ratings", LauncherIcons.Tune),
-    PERMISSIONS("Permissions", "Tessera's own grants, and any app's runtime permissions", LauncherIcons.Shield),
+enum class LabFeature(val title: String, val summary: String) {
+    APP_OPS("App ops", "Every permission and op the platform keeps, per app"),
+    AUTOSTART("Autostart", "Stop an app from running in the background"),
+    HIDING("Hiding", "Hide developer options, debugging, accessibility and private DNS"),
+    LOG("Log", "The system log, as logcat writes it"),
+    DEVICE_INFO("Device info", "Battery, CPU, memory and the props the system reports"),
+    SHELL("Shell", "ADB and root shells, OTG and wireless debugging through aShellYou"),
+    ACCESSIBILITY("Accessibility", "The services the system is allowed to run"),
+    ACTIVITIES("Activities", "Open any screen an installed app declares, or send an intent"),
+    POWER("Power", "Reboot, recovery, bootloader, power off"),
+    WIFI_PASSWORDS("WiFi passwords", "The saved networks and the keys behind the dots"),
+    INSTALL("Install", "Install an APK with the flags a terminal would need a cable for"),
+    DEBLOAT("Debloater", "Remove or freeze what the vendor preinstalled, with UAD's ratings"),
+    PERMISSIONS("Permissions", "Tessera's own grants, and any app's runtime permissions"),
 }

@@ -1,13 +1,13 @@
 plugins {
     alias(libs.plugins.android.library)
-    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
 
 /**
  * Everything that runs Linux: the engines and their launch plans, sessions and their lifecycle,
  * installs and the store, the X11 server's own side, and the phone-facing helpers a session
- * needs (notifications, media controls, USB, backups). No launcher screens.
+ * needs (notifications, media controls, USB, backups). No launcher screens, no UI toolkit: the
+ * colors it themes Linux apps with arrive as a [Palette] from the launcher.
  */
 android {
     namespace = "com.daryan.tessera.container"
@@ -23,7 +23,6 @@ android {
     }
 
     buildFeatures {
-        compose = true
         // PrivilegedService: Shizuku starts it and hands the app the binder.
         aidl = true
     }
@@ -40,10 +39,6 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.termux.terminal.emulator)
     implementation(libs.termux.terminal.view)
-
-    implementation(platform(libs.compose.bom))
-    implementation(libs.compose.ui)
-    implementation(libs.compose.material3)
 
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

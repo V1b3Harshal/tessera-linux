@@ -85,6 +85,8 @@ class SessionManager(
     private val appearance: AppearanceSettings? = null,
     /** Imported Linux themes, one of which [appearance] may name. */
     private val linuxThemes: LinuxThemes? = null,
+    /** The launcher's own colors, for sessions themed with the phone's palette. */
+    private val paletteSource: PaletteSource,
 ) {
     // Ids keep counting across app restarts, so a stale "s3" from an agent never names a
     // different session after a restart.
@@ -465,7 +467,7 @@ class SessionManager(
             else ThemePack.bundle.installed(context, paths.prootRootfs)
         // An imported theme (its light or dark variant), else the phone's own colors.
         val imported = look.linuxTheme?.let { linuxThemes?.pick(it, Palette.isDark(context, look.colorMode)) }
-        val palette = imported?.let(Palette::from) ?: Palette.current(context, look.colorMode, look.dynamicColor)
+        val palette = imported?.let(Palette::from) ?: look.palette()
         val key = "$backend|$pack|${imported?.id}|$palette|" +
             (if (app.desktop) desktopTitlePx(app) else 0)
         if (themeKeys[session.id] == key) return
@@ -480,8 +482,12 @@ class SessionManager(
         }.onFailure { Log.w(TAG, "couldn't write the theme for ${session.id}", it) }
     }
 
+    /** How [appearance] draws a session that is not on an imported theme. */
+    private fun Appearance.palette(): Palette =
+        paletteSource.palette(Palette.isDark(context, colorMode), dynamicColor)
+
     private fun writeDesktopTheme(app: PermissionManifest, session: Session, look: Appearance, imported: LinuxTheme?) {
-        val palette = imported?.let(Palette::from) ?: Palette.current(context, look.colorMode, look.dynamicColor)
+        val palette = imported?.let(Palette::from) ?: look.palette()
         DesktopFiles.writeTheme(paths.sessionTheme(session), palette, desktopTitlePx(app))
     }
 

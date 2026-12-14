@@ -138,7 +138,7 @@ class LabWatchService : Service() {
     }
 
     private fun notification(hidingFor: String?, paused: Boolean) = NotificationCompat.Builder(this, CHANNEL)
-        .setSmallIcon(com.daryan.tessera.labs.R.drawable.ic_stat_terminal)
+        .setSmallIcon(com.daryan.tessera.container.R.drawable.ic_stat_terminal)
         .setContentTitle("Labs")
         .setContentText(
             when {
