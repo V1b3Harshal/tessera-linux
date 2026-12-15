@@ -95,6 +95,17 @@ class UpdaterScriptTest {
     }
 
     @Test
+    fun `the restart it cannot do itself is asked for where the app sees it`() {
+        // A chroot has no init and no way to close the app's windows, so the pass writes a
+        // marker and LauncherViewModel offers the restart; the name is the whole contract.
+        assertTrue("the updater does not leave a restart request", text.contains("/run/tessera/restart-needed"))
+        // The request outlives the pass that made it: only a replacement this run made
+        // re-asks, so a check or a later quiet pass neither clears nor repeats it.
+        assertTrue("the request is not tied to this pass", text.contains("PASS_START"))
+        assertTrue("the marker is cleared without a restart", !text.contains("rm -f /run/tessera/restart-needed"))
+    }
+
+    @Test
     fun `the script is plain LF text`() {
         assertTrue("the asset has CRLF line endings", !text.contains("\r\n"))
         assertTrue(text.startsWith("#!/bin/bash"))

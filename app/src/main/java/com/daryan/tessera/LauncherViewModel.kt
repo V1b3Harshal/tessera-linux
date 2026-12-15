@@ -14,6 +14,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.os.Build
+import android.os.FileObserver
 import com.daryan.tessera.agent.AgentTool
 import com.daryan.tessera.agent.ApprovalDecision
 import com.daryan.tessera.agent.ApprovalRequest
@@ -93,6 +94,9 @@ import com.daryan.tessera.core.Shortcut
 import com.daryan.tessera.container.FlatpakBundleInfo
 import com.daryan.tessera.container.CustomTab
 import com.daryan.tessera.container.carryShortcutRoot
+
+/** Created by app/src/main/assets/updater/tessera-update.sh; see [LauncherViewModel.restartPending]. */
+private const val RESTART_MARKER = "restart-needed"
 
 /**
  * The apps a file or link can be opened with, whatever its type: windowed apps that may be
@@ -315,6 +319,34 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
+
+    /**
+     * The file the updater leaves at /run/tessera when it replaced core libraries. It cannot
+     * restart anything itself — a chroot has no init and no way to close the app's windows —
+     * so it asks here instead, and [restartLinux] is the answer.
+     */
+    private val restartMarker = File(paths.agentGuestDir, RESTART_MARKER)
+
+    private val _restartPending = MutableStateFlow(restartMarker.exists())
+    val restartPending: StateFlow<Boolean> = _restartPending
+
+    // Watched rather than polled: the updater runs in its own terminal, and the launcher is
+    // behind it. A directory event for one name costs nothing while nothing happens.
+    @Suppress("DEPRECATION")
+    private val restartWatcher = object : FileObserver(paths.agentGuestDir.path, CREATE or DELETE or MOVED_TO) {
+        override fun onEvent(event: Int, name: String?) {
+            if (name != RESTART_MARKER) return
+            _restartPending.value = restartMarker.exists()
+        }
+    }.also { it.startWatching() }
+
+    /** Closes every Linux app, so the next one starts on the libraries the update installed. */
+    fun restartLinux() {
+        restartMarker.delete()
+        _restartPending.value = false
+        sessions.stopAll()
+        viewModelScope.launch { _messages.send("Linux restarted: apps you open now use the update") }
+    }
 
     private val agentFacade by lazy { AgentFacade(container.agent) }
 
@@ -1063,6 +1095,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     fun allowShizuku() = Privilege.requestPermission()
 
     override fun onCleared() {
+        runCatching { restartWatcher.stopWatching() }
         Privilege.stop()
         runCatching { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermission) }
         runCatching { rikka.shizuku.Shizuku.removeBinderReceivedListener(shizukuBinder) }

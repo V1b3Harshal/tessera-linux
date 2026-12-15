@@ -235,6 +235,7 @@ else
 fi
 
 START_FREE=$(free_kb)
+PASS_START=$(date +%s)
 
 # ------------------------------------------------------- 1: what can be updated
 step "Checking for updates"
@@ -489,6 +490,15 @@ if [ -e /run/reboot-required ] || [ -e /var/run/reboot-required ]; then
   printf '\n'
   warn "Core libraries were replaced: close the Linux apps and open them again."
   info "That is this container's reboot: nothing below it starts on boot."
+  # The app watches this file and offers its own restart, since neither a chroot nor
+  # this script can close the windows the app is showing. Only a replacement made by
+  # this pass is asked about: the flag survives until the app restarts, so an older
+  # one is not news, and a check-only run leaves it alone.
+  REBOOT_FILE=/run/reboot-required
+  [ -e "$REBOOT_FILE" ] || REBOOT_FILE=/var/run/reboot-required
+  if [ -w /run/tessera ] && [ "$(stat -c %Y "$REBOOT_FILE" 2>/dev/null || echo 0)" -ge "$PASS_START" ]; then
+    : > /run/tessera/restart-needed 2>/dev/null || true
+  fi
   if [ -s /run/reboot-required.pkgs ]; then
     dim "  $(tr '\n' ' ' < /run/reboot-required.pkgs)"
   fi

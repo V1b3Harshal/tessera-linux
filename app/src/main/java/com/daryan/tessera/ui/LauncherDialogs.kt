@@ -29,6 +29,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -242,6 +245,30 @@ internal fun LauncherDialogs(
             onGet = { ui.updateLater = true; onOpenLink(release.url) },
             onLater = { ui.updateLater = true },
             onSkip = { vm.updates.skip(release.version) },
+        )
+    }
+
+    // The updater replaced libraries the open Linux apps started with and cannot close them
+    // from inside the guest; this is the container's reboot, done by the one process that can.
+    val restartPending by vm.restartPending.collectAsStateWithLifecycle()
+    if (restartPending && !ui.restartLater) {
+        AlertDialog(
+            onDismissRequest = { ui.restartLater = true },
+            icon = { Icon(Icons.Rounded.Refresh, null) },
+            title = { Text("Restart Linux?") },
+            text = {
+                Text(
+                    "The update replaced libraries that the Linux apps you have open started with. " +
+                        "Restarting closes them, so the next one you open uses the new ones. " +
+                        "Nothing is uninstalled, and anything that was running has to be started again.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.restartLinux() }) { Text("Restart Linux") }
+            },
+            dismissButton = {
+                TextButton(onClick = { ui.restartLater = true }) { Text("Later") }
+            },
         )
     }
 

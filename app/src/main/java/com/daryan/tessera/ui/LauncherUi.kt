@@ -70,6 +70,9 @@ internal class LauncherUi {
     /** The update notice, put off until the launcher is opened again. */
     var updateLater: Boolean by mutableStateOf(false)
 
+    /** The updater's restart, put off until the launcher is opened again. */
+    var restartLater: Boolean by mutableStateOf(false)
+
     /** Opening a file in an app already running that app. */
     var alreadyOpen: AlreadyOpen? by mutableStateOf(null)
 }
