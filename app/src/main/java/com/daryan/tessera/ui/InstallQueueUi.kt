@@ -32,6 +32,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -108,7 +109,7 @@ internal fun JobProgress(job: QueueJob) {
     val p = (job.state as? JobState.Running)?.progress
     if (p != null) {
         val animated by animateFloatAsState(p, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "job")
-        LinearWavyProgressIndicator(progress = { animated }, modifier = Modifier.fillMaxWidth())
+        LinearProgressIndicator(progress = { animated }, modifier = Modifier.fillMaxWidth())
     } else if (job.active) {
         LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
     }

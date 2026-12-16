@@ -100,6 +100,7 @@ import com.daryan.tessera.core.shellQuote
 import com.daryan.tessera.core.Shortcut
 import com.daryan.tessera.container.startingIn
 import com.daryan.tessera.container.store.SystemApps
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import com.daryan.tessera.core.Permissions
 import com.daryan.tessera.core.DisplayViewer
@@ -320,11 +321,19 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
     val monitor = remember(monitorSu) { com.daryan.tessera.container.ProcessMonitor(monitorSu) }
     androidx.compose.runtime.DisposableEffect(monitor) { onDispose { monitor.close() } }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(destination, monitor, lifecycle) {
+    val linuxRunning = runningCount(sessions) > 0
+    LaunchedEffect(destination, monitor, lifecycle, linuxRunning) {
         if (destination != Destination.Sessions) return@LaunchedEffect
         // Only while it's on screen: a launcher left in the background kept sampling, as root.
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-            monitor.watch().collect { processSamples.value = it }
+            if (linuxRunning) {
+                monitor.watch().collect { processSamples.value = it }
+            } else {
+                // Nothing is running: two samples say what the helpers are and then the tab
+                // goes quiet, instead of re-reading the phone every ten seconds for numbers
+                // that cannot change. A session starting restarts this effect.
+                monitor.watch().take(2).collect { processSamples.value = it }
+            }
         }
     }
     val processes by processSamples
@@ -460,7 +469,7 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             while (true) {
                 value = vm.displays()
-                kotlinx.coroutines.delay(2_000)
+                kotlinx.coroutines.delay(5_000)
             }
         }
     }

@@ -710,7 +710,7 @@ private fun InstallControls(
             val progress by animateFloatAsState(
                 install.done.toFloat() / install.total, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "dl",
             )
-            LinearWavyProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
         } else {
             LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
         }

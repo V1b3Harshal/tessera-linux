@@ -14,6 +14,7 @@ import java.io.BufferedReader
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import kotlin.math.roundToInt
 
 /** One process of Tessera's, as the task manager shows it. */
 data class GuestProcess(
@@ -153,8 +154,10 @@ class ProcessMonitor(private val su: String?, private val intervalMs: Long = 10_
             name = stat.substring(open + 1, close),
             command = raw.cmdline,
             state = f[0].firstOrNull() ?: '?',
-            cpu = cpu.coerceAtLeast(0f),
-            memory = (raw.statm.trim().split(' ').getOrNull(1)?.toLongOrNull() ?: 0) * pageSize,
+            // Rounded to what the task manager prints: a sample that shows the same numbers
+            // is the same value, so an idle tab is not redrawn every time it is sampled.
+            cpu = cpu.coerceAtLeast(0f).roundToInt().toFloat(),
+            memory = ((raw.statm.trim().split(' ').getOrNull(1)?.toLongOrNull() ?: 0) * pageSize / ONE_MB) * ONE_MB,
             threads = f[17].toIntOrNull() ?: 1,
             uid = raw.uid,
         )
@@ -206,6 +209,8 @@ class ProcessMonitor(private val su: String?, private val intervalMs: Long = 10_
                 while read -r _; do
                   ps -A -o PID=,UID= | while read -r pid uid; do
                     case "${'$'}uid" in 0|$appUid) ;; *) continue ;; esac
+                    # The shell doing the reading is not a process worth showing.
+                    [ "${'$'}pid" = "${'$'}${'$'}" ] && continue
                     env=
                     { read -r env < "/proc/${'$'}pid/environ"; } 2>/dev/null
                     case "${'$'}env" in
@@ -228,6 +233,9 @@ class ProcessMonitor(private val su: String?, private val intervalMs: Long = 10_
 
     companion object {
         private val X11_TAG = Regex("-tag linux-(\\S+)")
+
+        /** The step memory is reported in, since that is the precision the task manager prints. */
+        private const val ONE_MB = 1024L * 1024
 
         /** One [Raw] per pid: the one naming a session, where a process matched twice. */
         internal fun merge(raws: List<Raw>): List<Raw> =

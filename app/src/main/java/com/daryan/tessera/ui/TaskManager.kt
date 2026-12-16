@@ -66,10 +66,18 @@ data class Load(val cpu: Float, val memory: Long, val count: Int) {
     }
 }
 
+/** How often the phone's memory is read, and the step a reading must cross to be worth a redraw. */
+private const val FREE_EVERY_MS = 5_000L
+private const val FREE_STEP = 16L * 1024 * 1024
+
+/** How often the GPU's busy counter is read while the meter is on screen. */
+private const val GPU_EVERY_MS = 5_000L
+
 /**
- * How busy the phone's GPU is, 0 to 1, sampled every second; null where it can't be read.
- * Adreno's driver reports busy and total time over its last window (gpubusy), and apps may
- * read that, but not what each process used: this is the whole phone's GPU, Android included.
+ * How busy the phone's GPU is, 0 to 1, sampled every few seconds; null where it can't be
+ * read. Adreno's driver reports busy and total time over its last window (gpubusy), and apps
+ * may read that, but not what each process used: this is the whole phone's GPU, Android
+ * included.
  */
 @Composable
 fun gpuBusy(): Float? = androidx.compose.runtime.produceState<Float?>(null) {
@@ -81,7 +89,7 @@ fun gpuBusy(): Float? = androidx.compose.runtime.produceState<Float?>(null) {
                 if (total > 0) (busy.toFloat() / total).coerceIn(0f, 1f) else 0f
             }.getOrNull()
         } ?: return@produceState
-        kotlinx.coroutines.delay(1000)
+        kotlinx.coroutines.delay(GPU_EVERY_MS)
     }
 }.value
 
@@ -101,14 +109,21 @@ fun TaskSummary(
     val total = remember {
         ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.totalMem
     }
-    // Free memory moves all the time, so sample it instead of reading it once.
+    // Free memory moves all the time, so sample it instead of reading it once. Only a change
+    // the words can show is published: the same number every couple of seconds redrew a screen
+    // that had nothing new to say.
     val free = androidx.compose.runtime.produceState<Long?>(null) {
         val am = context.getSystemService(ActivityManager::class.java)
+        var shown = -1L
         while (true) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val now = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
             }
-            kotlinx.coroutines.delay(2_000)
+            if (now / FREE_STEP != shown / FREE_STEP) {
+                shown = now
+                value = now
+            }
+            kotlinx.coroutines.delay(FREE_EVERY_MS)
         }
     }.value
     val storage = remember {

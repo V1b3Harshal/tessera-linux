@@ -540,7 +540,7 @@ fun FilesScreen(
                     val p = op?.progress
                     if (p != null) {
                         val eased by animateFloatAsState(p, motion.defaultEffectsSpec(), label = "progress")
-                        LinearWavyProgressIndicator(progress = { eased }, modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(progress = { eased }, modifier = Modifier.fillMaxWidth())
                     } else {
                         LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                     }
