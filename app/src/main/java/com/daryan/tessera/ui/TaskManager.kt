@@ -37,7 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -190,7 +190,9 @@ fun Meter(label: String, value: String, share: Float) {
         Text(value, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     Spacer(Modifier.height(6.dp))
-    LinearWavyProgressIndicator(progress = { share }, modifier = Modifier.fillMaxWidth())
+    // Flat, not wavy: Material's wavy bar undulates forever, and this one is on screen the
+    // whole time the Sessions tab is open. On this GPU that alone cost ~45% of a core.
+    LinearProgressIndicator(progress = { share }, modifier = Modifier.fillMaxWidth())
 }
 
 /**
