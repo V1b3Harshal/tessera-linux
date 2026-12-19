@@ -51,6 +51,11 @@ class AgentTool(
     val sensitive: Boolean = false,
     /** The sentence shown in the approval prompt; null keeps the generated copy. */
     val approval: String? = null,
+    /**
+     * What this phone must offer before the tool is listed or callable — a privileged backend,
+     * root, a shell permission, a `cmd` service. Empty means the tool is always present.
+     */
+    val requires: ToolRequirement = ToolRequirement.None,
     val handler: suspend (JSONObject, AgentCall) -> Any?,
 ) {
     /** The capability to audit this tool under, falling back to its group. */

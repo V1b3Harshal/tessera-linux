@@ -71,7 +71,6 @@ import com.daryan.tessera.container.Privilege
 import com.daryan.tessera.container.GpuDriver
 import com.daryan.tessera.container.GpuDriverKind
 import com.daryan.tessera.container.GpuFix
-import com.daryan.tessera.container.PhoneAdb
 import com.daryan.tessera.container.ProotBackend
 import com.daryan.tessera.container.UsbBridge
 import com.daryan.tessera.core.Permissions

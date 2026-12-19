@@ -17,9 +17,9 @@ to processes inside the container.
 |---|---|
 | Android app data (`files/`, `cache/`) | rootfs, agent token, settings, Diagnostics, backups, session sockets |
 | Android shared storage | user files; broad legacy read/write under targetSdk 28 |
-| Phone features reachable from the app | intents, clipboard, notifications, media, USB, Bluetooth, adb |
+| Phone features reachable from the app | intents, clipboard, notifications, media, USB, Bluetooth, companion apps |
 | Root/Shizuku channel | executes as uid 0 or adb shell; can change phone state |
-| Wi-Fi credentials, Android tokens | secret material reachable from Labs tools |
+| Companion app tokens | Shizuku-Next auth token stays in Shizuku-Next; passed per call when required |
 | Linux guest data | user documents, SSH keys, browser profiles, credentials |
 | Release signing key | authenticity of updates |
 
@@ -212,13 +212,12 @@ provenance log; old rootfs preserved on failure.
 - `MainActivity` (exported, launcher, singleTask; handles `LAUNCH_APP` intents by `app_id`).
 - `X11Window` / `TerminalActivity` (session windows, tagged).
 - `ApprovalActivity` (not exported; approval UI).
-- `LabTriggerProvider` (exported; adb shell/root can submit batch intents/debloat). **Risk:** no
   user capability beyond UID check.
 - Widget providers/receivers (update stats, app launches).
 - Shizuku provider/service.
 - Foreground `ContainerService`.
 
-**Required:** explicit exported status review; signature permission or capability for Labs; immutable
+**Required:** explicit exported status review; immutable
 `PendingIntent`s; validate `LAUNCH_APP` input; deep-link review.
 
 ### FileProvider
@@ -241,9 +240,9 @@ Audited 2026-12-10 (S0-21/T0-5). Full per-site table in the audit record; the co
 `Privilege.exec/execSu/install`, `PrivilegedService.exec/execWithInput/wifiNetworks`,
 `ChrootBackend.buildLaunch/buildFlatpakLaunch`, `assets/chroot/enter.sh`, `assets/chroot/flatpak.sh`,
 `RootfsInstaller` (chroot install/remove/setup), `LinuxBackup` (backup/restore both engines),
-`InstallQueue.script`, `PhoneAdb.enable`, `PhantomLimit`, `HostProbe.chrootInstalled`,
+`InstallQueue.script`, `PhantomLimit`, `HostProbe.chrootInstalled`,
 `AndroidHandoff.copyOut`, `ConfigFiles.SuConfigStore`, `OptBundle.installAsRoot`, `Flatpak` scripts,
-`AgentTools` (`shell.device`, Labs settings), `AgentSetupTools` repair, `UsbHidSink`,
+`AgentTools` (`shell.device`, settings), `AgentSetupTools` repair, `UsbHidSink`,
 `SystemApps` scan/icon/package helpers, `ProcessTree.rootKillScript`, `ProcessMonitor`,
 `WebPorts`, `HostDns`.
 
@@ -278,7 +277,6 @@ Verified findings and required fixes:
 | Agent tool permissions | `files/agent/agent-permissions.json` | Host-only; no guest mount |
 | User instructions / `skill.md` | `files/agent/` | Host-only; copied by repair into the guest on purpose |
 | Web UI basic-auth username/password | App manifest (`WebUi`), authored by the user | Stored in the app's manifest JSON; shown in UI; never logged |
-| Wi-Fi saved passwords | Read from Android's config store via `LabsModel.wifi` | Only with `credentials=true`, which escalates to approval; not written to logs |
 | Signing key | `keystore.properties` / `TESSERA_KEYSTORE*` env, outside the repo | Never in APK; release build fails if absent |
 | Rootfs layer digest | Cache filename + registry metadata | Verified on every read (SHA-256) before extraction |
 | Device/config exports | `files/diagnostics`, `files/backups` | App-private; user-initiated share only through the narrowed FileProvider |
@@ -297,8 +295,6 @@ Exported:
 - `OpenInLinux` alias (`VIEW` content/*, `VIEW` http/https browsable, `SEND`/`SEND_MULTIPLE`).
   Only the shared-file pipeline (`SharedIn`) consumes it; content URIs are read through the
   grant, never persisted.
-- `LabTriggerProvider` (`content` provider). Every call checks the caller is root, shell or
-  Tessera (`Binder.getCallingUid()`), and writes a bounded audit log.
 - Four home-screen widget receivers (`APPWIDGET_UPDATE`) and `WidgetSetupActivity`
   (`APPWIDGET_CONFIGURE`). They render state and write their own widget prefs; widget actions go
   out as `PendingIntent`s to `MainActivity`/`ContainerService`.
@@ -306,7 +302,7 @@ Exported:
   the binder.
 
 Not exported: `ApprovalActivity`, `X11Window`, `TerminalActivity`, `ContainerService`,
-`LabWatchService`, `AccessibilityKeepAliveService`, `LabsBootReceiver`, widget `Pinned` receiver,
+Widget `Pinned` receiver,
 FileProvider (grant-URI only), the accessibility service and VpnService if present.
 
 `PendingIntent`s are `FLAG_IMMUTABLE` except the widget-pin result, which must be mutable for the

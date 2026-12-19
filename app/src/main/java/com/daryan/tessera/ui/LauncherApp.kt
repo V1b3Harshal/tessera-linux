@@ -85,7 +85,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.daryan.tessera.core.UiRequests
-import com.daryan.tessera.ui.labs.LabsScreen
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.chrisbanes.haze.blur.materials.HazeMaterials
 import dev.chrisbanes.haze.hazeSource
@@ -110,7 +109,6 @@ enum class Destination(val label: String, val title: String, val icon: ImageVect
     Apps("Apps", "Linux", LauncherIcons.Apps),
     Files("Files", "Files", LauncherIcons.Folder),
     Sessions("Sessions", "Sessions", LauncherIcons.Terminal),
-    Labs("Labs", "Labs", LauncherIcons.Lab),
     Setup("Setup", "Setup", Icons.Rounded.Settings),
 }
 
@@ -594,8 +592,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                                 displays.isEmpty() -> "$running running"
                                 else -> "$running Linux · ${displays.size} ${if (displays.size == 1) "screen" else "screens"}"
                             }
-                            Destination.Labs -> privilege?.backend?.let { "The phone's switches, through $it" }
-                                ?: "Needs Shizuku or root"
                             Destination.Setup -> blocker ?: "Ready to launch apps"
                         },
                     )
@@ -727,12 +723,6 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                     installMissing = installMissing,
                     onOpenScreen = ::openScreen,
                     onMessage = filesMessage,
-                )
-                Destination.Labs -> LabsScreen(
-                    padding = padding,
-                    privilege = privilege,
-                    onGrantShizuku = vm::allowShizuku,
-                    onOpenSetup = { destination = Destination.Setup },
                 )
                 Destination.Setup -> SetupScreen(
                     state = SetupState(

@@ -30,7 +30,7 @@ internal fun uidFromPackageList(text: String, packageName: String = PRIVILEGED_A
 
 /**
  * The privileged half of [Privilege]: Shizuku starts this class in a process of its own, as root
- * or as adb's shell, and the app calls [exec] over the binder.
+ * or as adb's shell, and the app calls [exec] and the binder-only recipes over the binder.
  *
  * Shizuku binds this service only to Tessera, but the binder is a real privilege boundary, so
  * [requireApp] verifies the caller too as defense in depth.
@@ -54,48 +54,20 @@ class PrivilegedService : IPrivilegedService.Stub() {
         return ParcelFileDescriptor.AutoCloseInputStream(input).use { run(argv, it) }
     }
 
-    private fun appUid(): Int {
-        val cached = expectedUid.get()
-        if (cached != UID_UNINITIALIZED) return cached
-        return synchronized(expectedUid) {
-            val resolved = expectedUid.get()
-            if (resolved != UID_UNINITIALIZED) return@synchronized resolved
-            val uid = runCatching {
-                val process = ProcessBuilder(
-                    "/system/bin/pm",
-                    "list",
-                    "packages",
-                    "-U",
-                    PRIVILEGED_APP_PACKAGE,
-                ).redirectErrorStream(true).start()
-                val text = process.inputStream.bufferedReader().use { it.readText() }
-                process.waitFor()
-                uidFromPackageList(text) ?: UID_UNRESOLVED
-            }.getOrDefault(UID_UNRESOLVED)
-            if (uid == UID_UNRESOLVED) {
-                android.util.Log.w(TAG, "couldn't resolve Tessera's uid; refusing remote binder calls")
-            }
-            expectedUid.set(uid)
-            uid
-        }
-    }
+    // ---- Wi-Fi keys: the privileged configured-network list -------------------------------
 
-    private fun requireApp() {
-        val calling = Binder.getCallingUid()
-        if (calling == Process.myUid()) return
-        val expected = appUid()
-        if (expected != UID_UNRESOLVED && calling == expected) return
-        throw SecurityException("refusing binder call from uid $calling")
-    }
-
-    // ---- Labs: the calls the shell can make that `cmd` cannot ----------------------
-
-    override fun wifiNetworks(): String {
+    override fun wifiNetworks(): Bundle {
         requireApp()
         return try {
-            wifi()
-        } catch (_: Throwable) {
-            ""
+            Bundle().apply {
+                putBoolean(KEY_OK, true)
+                putStringArray(KEY_LINES, wifi().toTypedArray())
+            }
+        } catch (t: Throwable) {
+            Bundle().apply {
+                putBoolean(KEY_OK, false)
+                putString(KEY_ERR, (t.message ?: t.javaClass.simpleName).take(400))
+            }
         }
     }
 
@@ -106,17 +78,17 @@ class PrivilegedService : IPrivilegedService.Stub() {
      * shell's; a hidden interface cannot be compiled against, so it is reached by name.
      */
     @Suppress("NewApi")
-    private fun wifi(): String {
+    private fun wifi(): List<String> {
         exemptHiddenApis()
-        val binder = serviceBinder("wifi") ?: return ""
+        val binder = serviceBinder("wifi") ?: error("the wifi service is not registered")
         val service = Class.forName("android.net.wifi.IWifiManager\$Stub")
             .getMethod("asInterface", IBinder::class.java)
-            .invoke(null, binder) ?: return ""
+            .invoke(null, binder) ?: error("the wifi service binder could not be wrapped")
 
         val methods = service.javaClass.methods.filter { it.name == "getPrivilegedConfiguredNetworks" }
         val method = methods.firstOrNull { it.parameterTypes.size == 3 }
             ?: methods.firstOrNull { it.parameterTypes.size == 2 }
-            ?: return ""
+            ?: error("this platform has no getPrivilegedConfiguredNetworks method")
 
         val extras = Bundle().apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -134,9 +106,18 @@ class PrivilegedService : IPrivilegedService.Stub() {
         } else {
             arrayOf(user(), SHELL_PACKAGE)
         }
-        val slice = method.invoke(service, *args) ?: return ""
-        return sliceList(slice).mapNotNull { network(it) }.joinToString("\n")
+        val slice = method.invoke(service, *args) ?: error("the wifi service returned no network list")
+        // One row per name, keeping the copy that actually holds the key.
+        return sliceList(slice).mapNotNull { network(it) }
+            .groupBy { it.ssid }
+            .map { (_, copies) -> copies.firstOrNull { it.password.isNotEmpty() } ?: copies.first() }
+            .sortedBy { it.ssid.lowercase() }
+            .map { listOf(it.ssid, it.password, it.security).joinToString("\u001f") { field ->
+                field.replace('\n', ' ').replace('\r', ' ').replace('\u001f', ' ')
+            } }
     }
+
+    private data class SavedNetwork(val ssid: String, val password: String, val security: String)
 
     private fun sliceList(slice: Any): List<*> {
         var type: Class<*>? = slice.javaClass
@@ -151,7 +132,8 @@ class PrivilegedService : IPrivilegedService.Stub() {
         return emptyList<Any>()
     }
 
-    private fun network(config: Any?): String? {
+    @Suppress("DEPRECATION")
+    private fun network(config: Any?): SavedNetwork? {
         val wifi = config as? WifiConfiguration ?: return null
         val ssid = wifi.SSID?.removeSurrounding("\"")?.takeIf { it.isNotEmpty() } ?: return null
         val psk = wifi.preSharedKey?.removeSurrounding("\"")
@@ -170,9 +152,89 @@ class PrivilegedService : IPrivilegedService.Stub() {
             wifi.wepKeys.orEmpty().any { !it.isNullOrBlank() } -> "WEP"
             else -> "Open"
         }
-        return listOf(ssid, password, security)
-            .joinToString("\u001f") { it.replace('\n', ' ').replace('\u001f', ' ') }
+        return SavedNetwork(ssid, password, security)
     }
+
+    // ---- Firewall: the connectivity binder behind cmd connectivity -------------------------
+
+    override fun getFirewallChainEnabled(chain: Int): Int {
+        requireApp()
+        val service = connectivity() ?: return -1
+        val enabled = runCatching {
+            service.javaClass
+                .getMethod("getFirewallChainEnabled", Int::class.javaPrimitiveType)
+                .invoke(service, chain) as Boolean
+        }.getOrNull() ?: return -1
+        return if (enabled) 1 else 0
+    }
+
+    override fun setFirewallChainEnabled(chain: Int, enabled: Boolean): Boolean {
+        requireApp()
+        val service = connectivity() ?: return false
+        return runCatching {
+            service.javaClass
+                .getMethod(
+                    "setFirewallChainEnabled",
+                    Int::class.javaPrimitiveType,
+                    Boolean::class.javaPrimitiveType,
+                )
+                .invoke(service, chain, enabled)
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun getUidFirewallRule(chain: Int, uid: Int): Int {
+        requireApp()
+        val service = connectivity() ?: return -1
+        return runCatching {
+            service.javaClass
+                .getMethod(
+                    "getUidFirewallRule",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                )
+                .invoke(service, chain, uid) as Int
+        }.getOrNull() ?: -1
+    }
+
+    override fun setUidFirewallRule(chain: Int, uid: Int, rule: Int): Boolean {
+        requireApp()
+        val service = connectivity() ?: return false
+        return runCatching {
+            if (chain == CHAIN_METERED && Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                // The metered chain had no per-uid setter before Android 15.
+                service.javaClass
+                    .getMethod(
+                        "updateMeteredNetworkDenyList",
+                        Int::class.javaPrimitiveType,
+                        Boolean::class.javaPrimitiveType,
+                    )
+                    .invoke(service, uid, rule == RULE_DENY)
+            } else {
+                service.javaClass
+                    .getMethod(
+                        "setUidFirewallRule",
+                        Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType,
+                    )
+                    .invoke(service, chain, uid, rule)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun connectivity(): Any? {
+        exemptHiddenApis()
+        return runCatching {
+            val binder = serviceBinder("connectivity") ?: return null
+            Class.forName("android.net.IConnectivityManager\$Stub")
+                .getMethod("asInterface", IBinder::class.java)
+                .invoke(null, binder)
+        }.getOrNull()
+    }
+
+    // ---- Shared helpers --------------------------------------------------------------------
 
     private fun serviceBinder(name: String): IBinder? = runCatching {
         Class.forName("android.os.ServiceManager")
@@ -215,6 +277,40 @@ class PrivilegedService : IPrivilegedService.Stub() {
         0 -> "root"
         1000 -> "system"
         else -> "shell"
+    }
+
+    private fun appUid(): Int {
+        val cached = expectedUid.get()
+        if (cached != UID_UNINITIALIZED) return cached
+        return synchronized(expectedUid) {
+            val resolved = expectedUid.get()
+            if (resolved != UID_UNINITIALIZED) return@synchronized resolved
+            val uid = runCatching {
+                val process = ProcessBuilder(
+                    "/system/bin/pm",
+                    "list",
+                    "packages",
+                    "-U",
+                    PRIVILEGED_APP_PACKAGE,
+                ).redirectErrorStream(true).start()
+                val text = process.inputStream.bufferedReader().use { it.readText() }
+                process.waitFor()
+                uidFromPackageList(text) ?: UID_UNRESOLVED
+            }.getOrDefault(UID_UNRESOLVED)
+            if (uid == UID_UNRESOLVED) {
+                android.util.Log.w(TAG, "couldn't resolve Tessera's uid; refusing remote binder calls")
+            }
+            expectedUid.set(uid)
+            uid
+        }
+    }
+
+    private fun requireApp() {
+        val calling = Binder.getCallingUid()
+        if (calling == Process.myUid()) return
+        val expected = appUid()
+        if (expected != UID_UNRESOLVED && calling == expected) return
+        throw SecurityException("refusing binder call from uid $calling")
     }
 
     private fun run(argv: Array<out String>, stdin: InputStream?): Bundle {
@@ -291,10 +387,16 @@ class PrivilegedService : IPrivilegedService.Stub() {
         const val KEY_TIMED_OUT = "timed_out"
         const val KEY_OUT = "out"
         const val KEY_ERR = "err"
+        const val KEY_OK = "ok"
+        const val KEY_LINES = "lines"
         private const val UID_UNINITIALIZED = -2
         private const val UID_UNRESOLVED = -1
         private const val TAG = "PrivilegedService"
         private const val SHELL_PACKAGE = "com.android.shell"
+        /** `ConnectivityManager.FIREWALL_CHAIN_METERED_DENY_ADMIN`. */
+        private const val CHAIN_METERED = 12
+        /** `ConnectivityManager.FIREWALL_RULE_DENY`. */
+        private const val RULE_DENY = 2
         /** The Android shell's PATH, so pm, am, input and friends are found. */
         private const val PATH =
             "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:" +

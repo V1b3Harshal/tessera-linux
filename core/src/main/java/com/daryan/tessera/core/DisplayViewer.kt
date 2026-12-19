@@ -16,13 +16,19 @@ object DisplayViewer {
     const val PACKAGE = "com.gaurav.avnc"
     const val STORE = "https://f-droid.org/packages/$PACKAGE/"
 
+    private val catalog: CompanionApp? get() = CompanionCatalog.avnc
+
+    fun packageName(): String = catalog?.packageName?.takeIf { it.isNotBlank() } ?: PACKAGE
+
+    fun store(): String = catalog?.store?.takeIf { it.isNotBlank() } ?: STORE
+
     fun installed(context: Context): Boolean = runCatching {
-        context.packageManager.getApplicationInfo(PACKAGE, 0)
+        context.packageManager.getApplicationInfo(packageName(), 0)
     }.isSuccess
 
     fun version(context: Context): String? = runCatching {
         @Suppress("DEPRECATION")
-        context.packageManager.getPackageInfo(PACKAGE, 0).versionName
+        context.packageManager.getPackageInfo(packageName(), 0).versionName
     }.getOrNull()
 
     /** The address AVNC understands; [name] labels the connection without saving a profile. */
@@ -42,9 +48,9 @@ object DisplayViewer {
 
     /** Opens AVNC's store page: Play when it answers, F-Droid's page in a browser otherwise. */
     fun install(context: Context): Boolean {
-        val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$PACKAGE"))
+        val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${packageName()}"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (runCatching { context.startActivity(market) }.isSuccess) return true
-        return WebLinks.open(context, STORE)
+        return WebLinks.open(context, store())
     }
 }

@@ -53,4 +53,17 @@ class AgentBrokerTest {
         assertNull(AgentBroker.preflightError("no/such/method", null, null, false))
         assertNull(AgentBroker.preflightError("no/such/method", 1, null, true))
     }
+
+    @Test fun `a successful tool result is not flagged as an error`() {
+        val result = AgentBroker.toolResult(mapOf("ok" to true))
+        assertFalse(result.getBoolean("isError"))
+        assertTrue(result.getJSONObject("result").getBoolean("ok"))
+    }
+
+    @Test fun `a tool failure is a result with isError not a protocol error`() {
+        val result = AgentBroker.toolError("device.cmd is unavailable on this phone: no backend")
+        assertTrue(result.getBoolean("isError"))
+        assertTrue(result.getString("result").contains("device.cmd"))
+        assertFalse(result.has("error"))
+    }
 }

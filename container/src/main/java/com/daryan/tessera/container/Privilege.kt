@@ -10,7 +10,6 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.IBinder
-import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -165,55 +164,58 @@ object Privilege : PrivilegedExecutor {
         timeoutMs: Long,
     ): Exec? = execResult(context, su, script, timeoutMs).legacy()
 
-    /**
-     * Installs the APK whose bytes are [apk] ([size] of them) with `pm install`, through su when
-     * there is one and Shizuku otherwise. The descriptor is consumed: the caller closes it.
-     *
-     * The bytes go over a pipe rather than a path, because neither identity can read a file in
-     * the app's private storage: `pm install -S` reads the APK from stdin, which both paths have.
-     */
-    suspend fun install(
+    /** Outcome of a binder-only call: [error] is null when the call reached the service. */
+    data class BinderOutcome<T>(val value: T?, val error: String?)
+
+    private suspend fun <T> binderCall(
         context: Context,
-        su: String?,
-        apk: ParcelFileDescriptor,
-        size: Long,
-        flags: List<String> = emptyList(),
-    ): Exec? {
-        if (su != null) {
-            val command = "pm install " + flags.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" } +
-                " -S $size"
-            return execSu(su, command, 10 * 60_000, apk)
-        }
+        block: (IPrivilegedService) -> T,
+    ): BinderOutcome<T> = withContext(Dispatchers.IO) {
         val state = shizukuState(context)
-        if (state != ShizukuState.Root && state != ShizukuState.Shell) return null
-        val bound = runCatching { boundService(context) }.getOrNull() ?: return null
-        val argv = arrayOf("/system/bin/pm", "install", *flags.toTypedArray(), "-S", size.toString())
-        val result = withContext(Dispatchers.IO) {
-            runCatching { bound.execWithInput(argv, apk) }.getOrNull()
-        } ?: return null
-        return Exec(
-            result.getInt(PrivilegedService.KEY_CODE, -1),
-            result.getByteArray(PrivilegedService.KEY_OUT)?.toString(Charsets.UTF_8).orEmpty(),
-            result.getByteArray(PrivilegedService.KEY_ERR)?.toString(Charsets.UTF_8).orEmpty(),
-        )
-    }
-
-    // ---- Labs: the hidden calls the shell can make ---------------------------------
-
-    /** The saved wifi networks with their keys, through the privileged wifi service. */
-    suspend fun wifiNetworks(context: Context, su: String?): String? {
-        if (su != null) return null
-        val bound = service(context) ?: return null
-        return withContext(Dispatchers.IO) {
-            runCatching { bound.wifiNetworks() }.getOrNull()?.takeIf { it.isNotEmpty() }
+        if (state != ShizukuState.Root && state != ShizukuState.Shell) {
+            return@withContext BinderOutcome(
+                null,
+                "Shizuku is not running with permission (${state.name.lowercase()})",
+            )
+        }
+        val bound = runCatching { boundService(context) }.getOrNull()
+            ?: return@withContext BinderOutcome(null, "couldn't bind the Shizuku service")
+        try {
+            BinderOutcome(block(bound), null)
+        } catch (e: Exception) {
+            BinderOutcome(null, e.message ?: e.javaClass.simpleName)
         }
     }
 
-    private suspend fun service(context: Context): IPrivilegedService? {
-        val state = shizukuState(context)
-        if (state != ShizukuState.Root && state != ShizukuState.Shell) return null
-        return runCatching { boundService(context) }.getOrNull()
+    /** The privileged saved Wi-Fi list (`ssid`, password, security per entry), via Shizuku. */
+    suspend fun readWifiNetworks(context: Context): BinderOutcome<List<String>> = binderCall(context) { bound ->
+        val bundle = bound.wifiNetworks()
+        if (bundle.getBoolean(PrivilegedService.KEY_OK, false)) {
+            bundle.getStringArray(PrivilegedService.KEY_LINES)?.toList().orEmpty()
+        } else {
+            throw IllegalStateException(bundle.getString(PrivilegedService.KEY_ERR) ?: "the wifi service refused the call")
+        }
     }
+
+    /** Chain state through the connectivity binder; value null when the platform has no getter. */
+    suspend fun firewallChainEnabled(context: Context, chain: Int): BinderOutcome<Boolean?> =
+        binderCall(context) { bound ->
+            when (bound.getFirewallChainEnabled(chain)) {
+                1 -> true
+                0 -> false
+                else -> null
+            }
+        }
+
+    suspend fun setFirewallChainEnabled(context: Context, chain: Int, enabled: Boolean): BinderOutcome<Boolean> =
+        binderCall(context) { bound -> bound.setFirewallChainEnabled(chain, enabled) }
+
+    /** Rule for [uid] on [chain] (0 default, 1 allow, 2 deny); value null when unreadable. */
+    suspend fun uidFirewallRule(context: Context, chain: Int, uid: Int): BinderOutcome<Int?> =
+        binderCall(context) { bound -> bound.getUidFirewallRule(chain, uid).takeIf { it >= 0 } }
+
+    suspend fun setUidFirewallRule(context: Context, chain: Int, uid: Int, rule: Int): BinderOutcome<Boolean> =
+        binderCall(context) { bound -> bound.setUidFirewallRule(chain, uid, rule) }
 
     /** Stops the Shizuku user service, so no root process outlives the launcher. */
     fun stop() {
@@ -287,7 +289,7 @@ object Privilege : PrivilegedExecutor {
                 )
                     .daemon(false)
                     .processNameSuffix("privileged")
-                    .version(3)
+                    .version(4)
                     .debuggable(false)
                 args = serviceArgs
                 runCatching { Shizuku.bindUserService(serviceArgs, conn) }
@@ -296,40 +298,21 @@ object Privilege : PrivilegedExecutor {
         }
     }
 
-    private suspend fun execSu(
-        su: String,
-        script: String,
-        timeoutMs: Long,
-        stdin: ParcelFileDescriptor? = null,
-    ): Exec? = execSuResult(su, script, timeoutMs, stdin).legacy()
-
     private suspend fun execSuResult(
         su: String,
         script: String,
         timeoutMs: Long,
-        stdin: ParcelFileDescriptor? = null,
     ): ExecResult = withContext(Dispatchers.IO) {
         val process = try {
-            // Without input the script goes down su's own stdin, which every su accepts; the
-            // installer needs that pipe for the APK, so there the script is passed with -c.
-            if (stdin == null) {
-                ProcessBuilder(su).start().also { started ->
-                    started.outputStream.bufferedWriter().use {
-                        it.write(script)
-                        it.write("\n")
-                    }
+            // Without input the script goes down su's own stdin, which every su accepts.
+            ProcessBuilder(su).start().also { started ->
+                started.outputStream.bufferedWriter().use {
+                    it.write(script)
+                    it.write("\n")
                 }
-            } else {
-                ProcessBuilder(su, "-c", script).start()
             }
         } catch (e: Exception) {
             return@withContext ExecResult.StartFailed(e.message ?: e.javaClass.simpleName)
-        }
-        val feed = stdin?.let { apk ->
-            Thread {
-                runCatching { ParcelFileDescriptor.AutoCloseInputStream(apk).use { it.copyTo(process.outputStream) } }
-                runCatching { process.outputStream.close() }
-            }.apply { start() }
         }
         val out = ByteArrayOutputStream()
         val err = ByteArrayOutputStream()
@@ -344,13 +327,41 @@ object Privilege : PrivilegedExecutor {
         if (!finished) process.destroy()
         readOut.join(1000)
         readErr.join(1000)
-        feed?.join(1000)
         if (!finished) return@withContext ExecResult.TimedOut
         ExecResult.Exit(
             process.exitValue(),
             out.toString(Charsets.UTF_8.name()),
             err.toString(Charsets.UTF_8.name()),
         )
+    }
+
+    /**
+     * Standard output when the command succeeded and said something, else null.
+     * Null [su] runs through Shizuku; both paths keep their failure reason in [ExecResult].
+     */
+    suspend fun out(context: Context, su: String?, script: String): String? =
+        execResult(context, su, script).let { result ->
+            if (result.ok) result.out.trim().takeIf { it.isNotEmpty() } else null
+        }
+
+    suspend fun lines(context: Context, su: String?, script: String): List<String> =
+        out(context, su, script)?.lineSequence()?.map { it.trim() }?.filter { it.isNotEmpty() }?.toList()
+            ?: emptyList()
+
+    /** A whole settings value, or null when the setting has never been written. */
+    suspend fun setting(context: Context, su: String?, namespace: String, key: String): String? =
+        out(context, su, "settings get ${com.daryan.tessera.core.shellQuote(namespace)} ${com.daryan.tessera.core.shellQuote(key)}")
+
+    suspend fun putSetting(context: Context, su: String?, namespace: String, key: String, value: String): Boolean =
+        exec(context, su, "settings put ${com.daryan.tessera.core.shellQuote(namespace)} ${com.daryan.tessera.core.shellQuote(key)} ${com.daryan.tessera.core.shellQuote(value)}")?.code == 0
+
+    /** The human-readable reason [result] failed, for tools that report it to an agent. */
+    fun failureMessage(result: ExecResult, timeoutMs: Long): String? = when (result) {
+        is ExecResult.Exit -> result.failureText
+        is ExecResult.StartFailed -> "Privileged command failed to start: ${result.message}"
+        ExecResult.TimedOut -> "Privileged command timed out after $timeoutMs ms"
+        ExecResult.NoBackend ->
+            "No root or Shizuku access. Enable su, or start Shizuku and allow Tessera in Setup."
     }
 
     private fun ExecResult.legacy(): Exec? = when (this) {

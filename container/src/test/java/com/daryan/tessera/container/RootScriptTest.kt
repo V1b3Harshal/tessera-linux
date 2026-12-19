@@ -11,7 +11,7 @@ import org.junit.Test
 /**
  * A root script is a string a shell reads as code. These tests pin the two places where a value
  * crosses into it: environment exports (the name is code, the value is data) and the heredoc that
- * writes the phone-adb wrapper as root.
+ * writes the root launch scripts.
  */
 class RootScriptTest {
     @Test fun `an export leaves a safe value unquoted and quotes the rest`() {
@@ -42,13 +42,5 @@ class RootScriptTest {
                 // The message names the offending key; the assertion above is the point.
             }
         }
-    }
-
-    @Test fun `the adb wrapper cannot end its own heredoc`() {
-        val lines = PhoneAdb.WRAPPER_SCRIPT.lines().map { it.trimEnd() }
-        assertTrue(
-            "a line equal to ${PhoneAdb.HEREDOC} would close the heredoc early",
-            lines.none { it == PhoneAdb.HEREDOC },
-        )
     }
 }

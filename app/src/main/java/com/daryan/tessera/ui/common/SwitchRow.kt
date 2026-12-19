@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.dp
 /**
  * A settings row that is its own switch: the whole row toggles, and the switch shows the state.
  *
- * Lives in `ui/common` because the side menu and the Labs screens kept their own copies; one
+ * Lives in `ui/common` so every switch row on the bench looks the same.
  * copy means the row's touch target and disabled look cannot drift between destinations.
  */
 @Composable

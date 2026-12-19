@@ -8,37 +8,12 @@ import android.app.NotificationManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import com.daryan.tessera.ui.labs.DebloatRunner
-import com.daryan.tessera.ui.labs.IntentRunner
 import org.json.JSONObject
 
-/** What happens outside Tessera: intents, debloating, links and the launcher's own surface. */
+/** What happens outside Tessera: notifications, links and the launcher's own surface. */
 internal fun registerIntentTools(bridge: AgentBridge) {
     val add = ToolRegistrar(bridge)
     val context = bridge.context
-
-    // ---- Labs -----------------------------------------------------------------------------
-
-    add(
-        "intents.run",
-        "labs",
-        "Run Android intents",
-        "Runs a batch of activities or broadcasts, one per line (or a JSON array), and returns each result. Same format as Labs → Batch.",
-        objectSchema(
-            JSONObject().put("batch", stringProperty("The batch text. Omit to use Labs' saved labs/intents.json.")),
-        ),
-    ) { args, _ -> IntentRunner.run(context, args.optionalString("batch")) }
-
-    add(
-        "debloat.run",
-        "labs",
-        "Debloat Android packages",
-        "Applies a debloat plan, one `action package` per line (or a JSON array), and returns each step's result. Same format as Labs → Debloat.",
-        objectSchema(
-            JSONObject().put("plan", stringProperty("The plan text. Omit to use Labs' saved labs/debloat.txt.")),
-        ),
-        destructive = true,
-    ) { args, _ -> DebloatRunner.run(context, args.optionalString("plan")) }
 
     add(
         "notifications.post",
@@ -110,18 +85,18 @@ internal fun registerIntentTools(bridge: AgentBridge) {
         "ui.tab",
         "ui",
         "Open a launcher tab",
-        "Switches Tessera's launcher to Apps, Files, Sessions, Labs or Setup. Applied when the launcher is shown.",
+        "Switches Tessera's launcher to Apps, Files, Sessions or Setup. Applied when the launcher is shown.",
         objectSchema(
             JSONObject().put(
                 "tab",
-                stringProperty("The tab.", listOf("apps", "files", "sessions", "labs", "setup")),
+                stringProperty("The tab.", listOf("apps", "files", "sessions", "setup")),
             ),
             required = listOf("tab"),
         ),
     ) { args, _ ->
         val name = args.requireString("tab").uppercase()
         val surface = runCatching { com.daryan.tessera.core.UiRequests.Surface.valueOf(name) }.getOrNull()
-            ?: throw IllegalArgumentException("tab must be apps, files, sessions, labs or setup")
+            ?: throw IllegalArgumentException("tab must be apps, files, sessions or setup")
         com.daryan.tessera.core.UiRequests.ask(com.daryan.tessera.core.UiRequests.Request.Tab(surface))
         JSONObject().put("queued", true).put("tab", surface.name.lowercase())
     }

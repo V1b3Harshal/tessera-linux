@@ -32,11 +32,10 @@ class LaunchEnvTest {
         flatpak: Boolean = false,
         composite: Boolean = false,
         uiScale: Int? = null,
-        adb: String? = null,
         androidLinks: Boolean = false,
     ) = Session(
         id = id, display = display, gpu = gpu, theme = theme, flatpak = flatpak,
-        composite = composite, uiScale = uiScale, adb = adb, androidLinks = androidLinks,
+        composite = composite, uiScale = uiScale, androidLinks = androidLinks,
     )
 
     @Test fun `the marker variables the task manager finds processes by keep their names`() {
@@ -127,9 +126,8 @@ class LaunchEnvTest {
         assertNull(env["XDG_RUNTIME_DIR"])
     }
 
-    @Test fun `compositing and adb are optional and named`() {
+    @Test fun `compositing is optional and named`() {
         assertEquals("1", guestEnv(app(), session(composite = true))["TESSERA_COMPOSITE"])
-        assertEquals("/run/phone-adb", guestEnv(app(), session(adb = "/run/phone-adb"))[PhoneAdb.ENV])
     }
 
     @Test fun `a themed session gets the theme's variables and an unthemed one does not`() {
@@ -160,7 +158,7 @@ class LaunchEnvTest {
     @Test fun `no value carries a newline or NUL, since it becomes argv`() {
         val env = guestEnv(
             app(gui = true, cwd = "/home/user/a b", permissions = Permissions(display = true, audio = true, microphone = true)),
-            session(display = 2, theme = true, uiScale = 150, adb = "/run/phone-adb"),
+            session(display = 2, theme = true, uiScale = 150),
         )
         env.forEach { (key, value) ->
             assertFalse("$key contains a newline", value.contains('\n'))

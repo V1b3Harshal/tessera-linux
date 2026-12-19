@@ -312,7 +312,6 @@ internal fun guestEnv(app: PermissionManifest, session: Session): Map<String, St
     }
     if (session.flatpak) put("TESSERA_FLATPAK", "1")
     if (session.composite) put("TESSERA_COMPOSITE", "1")
-    session.adb?.let { put(PhoneAdb.ENV, it) }
 }
 
 /**

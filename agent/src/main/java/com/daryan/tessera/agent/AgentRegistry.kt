@@ -103,8 +103,10 @@ class AgentRegistry {
         appendLine(
             "You are on an Android phone. Tessera runs Debian apps and agent harnesses in a " +
                 "Linux container, and these tools let you act on the phone itself: launch its " +
-                "apps, read its sessions and files, run shell commands as root or adb, and use " +
-                "Labs (intents, debloating, package control).",
+                "apps, read its sessions and files, run shell commands as root or Shizuku, and " +
+                "drive the companion apps that do the phone-side work: Shizuku-Next for the " +
+                "privileged service and its Labs switches, aShellYou for a user-run shell, and " +
+                "AVNC for Linux screens.",
         )
         appendLine()
         appendLine("Rules that keep you out of trouble:")
@@ -114,6 +116,7 @@ class AgentRegistry {
         appendLine("- Paths in `files.*` are Android paths, not container paths.")
         appendLine("- `display.open` hands a Linux screen to AVNC; `web.open` opens a page in the phone's browser and cannot be driven afterwards. `ui.*` moves the launcher, so the user sees what you do.")
         appendLine("- `shell.device` runs a command yourself; `shell.open` hands one to aShellYou, the phone's shell app, for the user to run, and reaches its logcat, port forwarding and AI screens. Tessera does not drive other devices: aShellYou pairs with them over OTG or wireless debugging.")
+        appendLine("- Companion tools: `companions.status` checks Shizuku-Next, aShellYou and AVNC against the generated catalogue; `shizuku.*` starts/stops Shizuku-Next, toggles its watchdog, opens its screens, and reads/writes its platform LabSwitches (settings keys and the firewall chain). Shizuku-Next's UI-only switches (autostart, hiding, force dark) are driven in its own app. Start/stop/watchdog broadcasts need Shizuku-Next's auth token from Settings → Intents unless the user disabled the token requirement.")
         appendLine("- The tool list can change when Tessera updates; call `tessera tools` for the live set.")
         appendLine()
         appendLine("Tool groups:")

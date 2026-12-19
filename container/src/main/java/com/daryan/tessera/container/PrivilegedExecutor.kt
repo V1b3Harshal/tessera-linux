@@ -9,7 +9,7 @@ import android.content.Context
  * A seam over the thing that runs a script with more than the app's own identity.
  *
  * The concrete backend is [Privilege], which picks su or Shizuku at runtime. The seam exists so
- * callers (Labs, agent tools, anything else that wants a privileged shell) can be exercised in
+ * callers (agent tools, settings helpers, anything else that wants a privileged shell) can be exercised in
  * tests without a root shell or a running Shizuku, and so a different backend could be dropped
  * in later without touching every call site. Production code keeps using [Privilege] through the
  * default parameter; tests pass a fake that scripts the [Privilege.ExecResult] values the seam

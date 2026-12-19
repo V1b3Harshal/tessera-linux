@@ -56,8 +56,6 @@ data class Session(
      * [FLATPAK_HOLD] instead of the app, and the app runs beside them in a root of its own.
      */
     val flatpak: Boolean = false,
-    /** Where adb inside reaches this phone ([PhoneAdb]), when the app may and it's on. */
-    val adb: String? = null,
     /**
      * Full resolution: the app's X screen is the window's own size and the app draws its
      * interface this many percent larger itself ([uiScaleEnv]), instead of drawing small and

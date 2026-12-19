@@ -3,6 +3,7 @@
 
 package com.daryan.tessera.agent
 
+import com.daryan.tessera.core.CompanionCatalog
 import com.daryan.tessera.core.ShellApp
 import com.daryan.tessera.core.WebLinks
 import com.daryan.tessera.container.Privilege
@@ -85,14 +86,39 @@ internal fun registerWebTools(bridge: AgentBridge) {
         readOnly = true,
     ) { _, _ ->
         val status = Privilege.status(context, bridge.su)
+        val app = CompanionCatalog.shellApp
+        val version = ShellApp.version(context)
+        val expected = app?.upstream?.version
         JSONObject()
             .put("app", "ashellyou")
-            .put("package", ShellApp.PACKAGE)
+            .put("package", ShellApp.packageName())
             .put("installed", ShellApp.installed(context))
-            .put("version", ShellApp.version(context) ?: JSONObject.NULL)
-            .put("store", ShellApp.STORE)
+            .put("version", version ?: JSONObject.NULL)
+            .put("expectedVersion", expected ?: JSONObject.NULL)
+            .put(
+                "versionMatches",
+                if (expected == null || version == null) JSONObject.NULL else CompanionCatalog.sameVersion(version, expected),
+            )
+            .put("store", ShellApp.store())
             .put("tesseraIdentity", status.backend ?: JSONObject.NULL)
-            .put("screens", JSONArray(listOf("shell", "logcat", "ports", "ai")))
+            .put(
+                "screens",
+                JSONArray(
+                    ShellApp.screens().map { (id, label) ->
+                        JSONObject()
+                            .put("id", id)
+                            .put("label", label)
+                            .put(
+                                "action",
+                                app?.screens?.firstOrNull { it.id == id }?.action ?: JSONObject.NULL,
+                            )
+                    },
+                ),
+            )
+            .put("links", JSONArray(app?.links.orEmpty()))
+            .put("upstream", JSONObject().put("repo", app?.upstream?.repo ?: JSONObject.NULL)
+                .put("commit", app?.upstream?.commit ?: JSONObject.NULL)
+                .put("version", expected ?: JSONObject.NULL))
     }
 
     add(
@@ -103,11 +129,19 @@ internal fun registerWebTools(bridge: AgentBridge) {
         objectSchema(
             JSONObject()
                 .put("command", stringProperty("Command to place in aShellYou's input, without running it."))
-                .put("screen", stringProperty("Which aShellYou screen: shell, logcat, ports or ai.", listOf("shell", "logcat", "ports", "ai"), "shell")),
+                .put(
+                    "screen",
+                    stringProperty(
+                        "Which aShellYou screen; the list comes from the synced catalogue.",
+                        ShellApp.screens().map { it.first },
+                        "shell",
+                    ),
+                ),
         ),
     ) { args, _ ->
         val command = args.optionalString("command")?.trim()?.takeIf { it.isNotEmpty() }
-        val screen = args.optString("screen", "shell").takeIf { it in setOf("shell", "logcat", "ports", "ai") } ?: "shell"
+        val known = ShellApp.screens().map { it.first }
+        val screen = args.optString("screen", "shell").takeIf { it in known } ?: "shell"
         if (!ShellApp.installed(context)) {
             ShellApp.install(context)
             throw IllegalStateException(

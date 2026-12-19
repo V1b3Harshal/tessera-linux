@@ -4,14 +4,11 @@
 package com.daryan.tessera
 
 import android.content.Context
-import com.daryan.tessera.container.ChrootBackend
 import com.daryan.tessera.container.ConfigStore
 import com.daryan.tessera.container.ContainerBackend
 import com.daryan.tessera.container.ContainerPaths
 import com.daryan.tessera.core.FsGrant
 import com.daryan.tessera.core.PermissionManifest
-import com.daryan.tessera.container.PhoneAdb
-import com.daryan.tessera.container.Privilege
 import com.daryan.tessera.container.ProotBackend
 import com.daryan.tessera.container.RunningSession
 import com.daryan.tessera.container.SessionManager
@@ -31,8 +28,8 @@ import kotlinx.coroutines.withContext
  * tap does.
  *
  * Each launch is a small policy on top of [SessionManager.launch]: reuse the session that is
- * already running, add the drives and USB devices plugged in right now, turn on adb when the app
- * asked for it, and say what went wrong when any of that fails. Keeping it out of the view model
+ * already running, add the drives and USB devices plugged in right now, and say what went wrong
+ * when any of that fails. Keeping it out of the view model
  * makes the policy readable in one place; the wiring comes in as lambdas, so it makes no choice
  * of its own about what is installed.
  */
@@ -89,10 +86,9 @@ internal class Launcher(
                     }
                 }
             } else null
-            if (app.permissions.adb || app.permissions.usb) addAdbPackages()
-            val adb = if (app.permissions.adb) phoneAdb(app, engine) else null
+            if (app.permissions.usb) addUsbPackages()
             // Main thread: TerminalSession binds to the caller's Looper. Spawning is a quick fork.
-            runCatching { sessions.launch(app, engine, usb, adb) }
+            runCatching { sessions.launch(app, engine, usb) }
                 .onSuccess {
                     homeLayout.markUsed(app.id)
                     onLaunched(it)
@@ -231,41 +227,13 @@ internal class Launcher(
         return app.copy(permissions = app.permissions.copy(devices = (app.permissions.devices + plugged).distinct()))
     }
 
-    /**
-     * Turns on adb to this phone for [app] ([PhoneAdb]); where it listens, or null, said why,
-     * when it can't be. The app opens either way.
-     */
-    private suspend fun phoneAdb(app: PermissionManifest, engine: ContainerBackend): String? {
-        val suPath = su()
-        // Shizuku started as root can do what su does; started with adb it cannot restart adbd.
-        val root = suPath != null || Privilege.status(context, suPath).shizuku == Privilege.ShizukuState.Root
-        val problem = when {
-            !root -> "needs root, or Shizuku running as root"
-            // A chroot app without network has a network of its own, and the phone isn't in it.
-            engine is ChrootBackend && !app.permissions.network -> "needs the Network permission too"
-            else -> null
-        }
-        if (problem != null) {
-            fail("${app.name} can't control this phone: $problem")
-            return null
-        }
-        val chroot = engine is ChrootBackend
-        val result = withContext(Dispatchers.IO) {
-            PhoneAdb.enable(context, suPath, if (chroot) paths.chrootRootfs else paths.prootRootfs, asRoot = chroot)
-        }
-        return when (result) {
-            is PhoneAdb.Result.Ready -> result.address
-            is PhoneAdb.Result.Failed -> null.also { fail("${app.name} can't control this phone: ${result.reason}") }
-        }
-    }
-
-    /** Queues adb and fastboot when the container lacks them; apps that use them call this. */
-    private suspend fun addAdbPackages() {
+    /** Queues adb and fastboot when the container lacks them; USB apps call this. */
+    private suspend fun addUsbPackages() {
         val store = configStore() ?: return
         val engine = backend() ?: return
         if (registry.installed.value == null) registry.refreshInstalled(store)
         val installed = registry.installed.value ?: return
-        val missing = PhoneAdb.PACKAGES.filterNot { it in installed }
+        val missing = USB_PACKAGES.filterNot { it in installed }
         if (missing.isEmpty() || queue.jobs.value.any { it.active && it.packages == missing }) return
         queue.enqueue("adb and fastboot", missing, QueueAction.INSTALL, null, engine) {
             registry.refreshInstalled(store)
@@ -273,6 +241,9 @@ internal class Launcher(
         say("Installing adb and fastboot; follow it under Installs")
     }
 }
+
+/** Tools USB apps reach devices with, installed on demand. */
+private val USB_PACKAGES = listOf("adb", "fastboot")
 
 /** Where USB drives and SD cards appear in apps allowed to see them. */
 private const val DRIVES = "/media/user"

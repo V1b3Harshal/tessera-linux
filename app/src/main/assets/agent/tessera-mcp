@@ -36,6 +36,15 @@ BEGIN = "# tessera:begin"
 END = "# tessera:end"
 MARK = "TESSERA-CONTEXT"
 
+# Newest first. The server answers initialize with the client's version when it speaks one of
+# these, and with the newest it knows otherwise; the client decides whether to continue.
+SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+LATEST_PROTOCOL = SUPPORTED_PROTOCOLS[0]
+
+
+class ToolError(RuntimeError):
+    """The tool ran and refused or failed. This is a tool result, not a protocol error."""
+
 
 def log(*parts):
     print("tessera:", *parts, file=sys.stderr, flush=True)
@@ -183,7 +192,7 @@ class Bridge:
     def call(self, name, arguments=None, timeout=600):
         result = self.request("tools/call", {"name": name, "arguments": arguments or {}}, timeout=timeout)
         if result.get("isError"):
-            raise RuntimeError(str(result.get("result")))
+            raise ToolError(str(result.get("result")))
         return result.get("result")
 
     def resource(self, uri):
@@ -252,7 +261,8 @@ class Mcp:
         try:
             if method == "initialize":
                 params = request.get("params") or {}
-                protocol = params.get("protocolVersion") or "2024-11-05"
+                requested = params.get("protocolVersion") or LATEST_PROTOCOL
+                protocol = requested if requested in SUPPORTED_PROTOCOLS else LATEST_PROTOCOL
                 self.result(request_id, {
                     "protocolVersion": protocol,
                     "capabilities": {
@@ -267,12 +277,20 @@ class Mcp:
                 self.result(request_id, {})
             elif method == "tools/list":
                 raw = self.bridge.request("tools/list").get("tools", [])
-                self.tools = [{
-                    "name": tool.get("name"),
-                    "description": tool.get("description", ""),
-                    "inputSchema": tool.get("inputSchema", {"type": "object"}),
-                    "annotations": tool.get("annotations", {}),
-                } for tool in raw if tool.get("name") not in self.disabled]
+                listed = []
+                for tool in raw:
+                    if tool.get("name") in self.disabled:
+                        continue
+                    entry = {
+                        "name": tool.get("name"),
+                        "description": tool.get("description", ""),
+                        "inputSchema": tool.get("inputSchema", {"type": "object"}),
+                        "annotations": tool.get("annotations", {}),
+                    }
+                    if tool.get("title"):
+                        entry["title"] = tool["title"]
+                    listed.append(entry)
+                self.tools = listed
                 self.result(request_id, {"tools": self.tools})
             elif method == "tools/call":
                 params = request.get("params") or {}
@@ -308,6 +326,15 @@ class Mcp:
             else:
                 if not is_notification:
                     self.error(request_id, -32601, "Unknown method %s" % method)
+        except ToolError as error:
+            # The tool ran and reported a failure. MCP carries that in a result with isError so
+            # the model can read it and try something else; a JSON-RPC error reads as a broken
+            # server and clients stop the turn instead.
+            if not is_notification:
+                self.result(request_id, {
+                    "content": [{"type": "text", "text": str(error)}],
+                    "isError": True,
+                })
         except Exception as error:  # noqa: BLE001 - report to the model, keep the server up
             if not is_notification:
                 self.error(request_id, -32000, str(error))

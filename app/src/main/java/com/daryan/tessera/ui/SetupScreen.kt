@@ -6,11 +6,9 @@
 package com.daryan.tessera.ui
 
 import android.Manifest
-import android.app.AppOpsManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Process
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -311,13 +309,8 @@ private fun AndroidPermissionsCard() {
     val storage = com.daryan.tessera.files.StorageAccess.readable(context)
     val microphone = granted(Manifest.permission.RECORD_AUDIO)
     val bluetooth = granted(Manifest.permission.BLUETOOTH) || granted("android.permission.BLUETOOTH_CONNECT")
-    val usage = runCatching {
-        val ops = context.getSystemService(AppOpsManager::class.java)
-        @Suppress("DEPRECATION")
-        ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName) == AppOpsManager.MODE_ALLOWED
-    }.getOrDefault(false)
     // revision is read so a grant, or a return from Settings, redraws the ticks.
-    val rows = remember(revision, storage, microphone, bluetooth, usage) {
+    val rows = remember(revision, storage, microphone, bluetooth) {
         listOf(
             PermissionRowState("Files and media", "Read and write the phone's shared storage", storage) {
                 ask.launch(com.daryan.tessera.files.StorageAccess.all())
@@ -327,9 +320,6 @@ private fun AndroidPermissionsCard() {
             },
             PermissionRowState("Bluetooth", "For the trackpad's Bluetooth keyboard and mouse", bluetooth) {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
-            },
-            PermissionRowState("Usage access", "For Labs' watch and hiding features", usage) {
-                context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             },
         )
     }

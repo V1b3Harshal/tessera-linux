@@ -82,14 +82,17 @@ internal fun registerAgentSetupTools(bridge: AgentBridge) {
         objectSchema(JSONObject()),
         readOnly = true,
     ) { _, _ ->
+        val hidden = bridge.hiddenTools()
         JSONObject()
             .put("revision", registry.revision())
-            .put("tools", registry.manifest()["tools"])
+            .put("tools", registry.toolsJson(hidden))
+            .put("unavailable", unavailableJson(bridge.unavailableTools()))
             .put(
                 "resources",
                 JSONArray(listOf(
                     "tessera://capabilities", "tessera://state", "tessera://info",
-                    "tessera://apps", "tessera://changelog", "tessera://doctor",
+                    "tessera://profile", "tessera://apps", "tessera://changelog",
+                    "tessera://doctor",
                 )),
             )
             .put("prompts", JSONArray(AgentPrompts.all().map { it.name }))

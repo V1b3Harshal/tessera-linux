@@ -9,7 +9,7 @@ A runtime value becomes part of a root script only through `shellQuote` (`contai
 one value, one single-quoted word, apostrophe escaped. A name (environment variable, session id
 used as a key) is validated by regex first, because quoting protects a value, not a name.
 
-`files/shellQuote` and `ui/labs/Lab.quote` are the same function under the names their callers
+`files/shellQuote` and container helpers share one quoting rule with the same escaping
 already use, so there is one implementation to reason about and one to test.
 
 ## Inventory
@@ -32,7 +32,7 @@ already use, so there is one implementation to reason about and one to test.
 | `UsbHidSink` writer | `su -c` | device node (quoted) |
 | `WebPorts` root scan | `su` on stdin | session id (quoted, regex-validated upstream) |
 | `PhantomLimit` | `su -c` | constants only; `device_config`/`settings` by absolute path |
-| `ConfigFiles`, `AndroidHandoff`, `Flatpak`, `AppImages`, `PhoneAdb` | `su -c` | every path quoted; AppImage slug regex-validated; adb heredoc delimiter pinned by test |
+| `ConfigFiles`, `AndroidHandoff`, `Flatpak`, `AppImages`, `Privilege` | `su -c` | every path quoted; AppImage slug regex-validated |
 | `SystemApps`, `StoreRegistry`, `ExecOverrides` | fixed read-only queries, argv | none |
 | `PrivilegedService.exec` | binder, argv array | none |
 
@@ -45,9 +45,8 @@ already use, so there is one implementation to reason about and one to test.
   read as an option.
 - PATH: `su` comes from KernelSU, Magisk or the ROM and each sets its own `PATH`, so no script
   assumes a particular value. The chroot launcher exports `ANDROID_PATH` before its first bare
-  command; labs scripts call the platform binaries they need and are user-initiated.
-- Heredocs: the only heredoc in a root script is the phone-adb wrapper, whose payload is a
-  compile-time constant; `RootScriptTest` fails if a line ever equals the delimiter.
+  command; callers pass scripts their actions build from quoted arguments.
+- Heredocs: root scripts are fed on stdin; no dynamic heredoc delimiter is built from input.
 
 ## Tests
 

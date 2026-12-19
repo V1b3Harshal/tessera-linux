@@ -42,7 +42,7 @@ phone's own colors. No terminal setup, no VNC needed for apps, no guides to foll
 > first, then install from
 > [Releases](https://github.com/V1b3Harshal/tessera-linux/releases/latest). Everything else
 > is upstream, unchanged apart from the fork's documented additions (`agent/`, GPU driver,
-> Material debloat Labs).
+> companion-app MCP tools, and the Labs removal).
 
 <table>
 <tr>
@@ -348,9 +348,6 @@ GPU, and a GPU meter for the whole phone. What apps printed is under **Logs** in
 - **All USB** for tools like fastboot, adb, heimdall and EDL: in chroot mode the bus is shared
   live, so a phone that reboots into fastboot under a new number is still there.
 - **USB drives and SD cards** appear where Linux file managers look for them.
-- **adb to this phone** *(a permission, off by default; root)*: Linux apps can run adb against
-  the phone itself, as a PC would. Needs **Developer options → USB debugging** on (no cable, no
-  PC); Tessera opens adbd's port on loopback only and firewalls it off Wi-Fi.
 
 ### 🖱️ The phone as a PC trackpad
 - Pair the phone with a computer over Bluetooth, or plug it in by USB (with root), and it becomes
@@ -387,10 +384,12 @@ GPU, and a GPU meter for the whole phone. What apps printed is under **Logs** in
 - **Config editor** for .bashrc, apt sources, hosts and more, without a terminal.
 - **Keeps running in the background:** a foreground service holds sessions, and Setup lifts
   Android's background process limit in one tap (with root) or shows the adb command.
-- **Labs from adb or an agent:** drop `intents.json` (or `debloat.txt`) in
-  `Android/data/com.daryan.tessera/files/labs/` and run
-  `content call --uri content://com.daryan.tessera.labs --method intents` (or `--method debloat`);
-  the JSON answer lands in `intents.out` / `debloat.out` next to it. Root or adb shell only.
+- **Companions over MCP:** phone-side work lives in separate apps, and Tessera's MCP server
+  exposes them to agents in Linux: **Shizuku-Next** (start/stop, watchdog, platform LabSwitches,
+  Labs screen catalogue), **aShellYou** (shell commands and its logcat, ports and AI screens) and
+  **AVNC** (Linux screens). The companion catalogue is generated from the upstream sources by
+  `scripts/companions/sync.py`, so new screens, deeplinks and switches are picked up on sync
+  instead of being copied into Tessera.
 - **Material 3 Expressive** design with dynamic colors, blur and your own tabs, pins and
   favorites.
 - **Help that knows how Tessera works:** an intro on first run, and when an app misbehaves, the

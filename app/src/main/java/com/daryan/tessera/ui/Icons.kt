@@ -361,14 +361,6 @@ object LauncherIcons {
         moveTo(15.2f, 15.2f); lineTo(20f, 20f)
     }
 
-    /** A flask: the Labs tab. */
-    val Lab = outline("Lab") {
-        moveTo(9f, 3.5f); lineTo(15f, 3.5f)
-        moveTo(10f, 3.5f); lineTo(10f, 9.5f); lineTo(5f, 19f)
-        curveTo(4.5f, 20f, 5.2f, 20.5f, 6f, 20.5f); lineTo(18f, 20.5f)
-        curveTo(18.8f, 20.5f, 19.5f, 20f, 19f, 19f); lineTo(14f, 9.5f); lineTo(14f, 3.5f)
-        moveTo(7.5f, 14.5f); lineTo(16.5f, 14.5f)
-    }
     val Power = outline("Power") {
         moveTo(12f, 3f); lineTo(12f, 11f)
         moveTo(7f, 5.5f)

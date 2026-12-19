@@ -27,7 +27,7 @@ internal class AgentBroker(private val bridge: AgentBridge) {
             when (method) {
                 "hello" -> ok(id, hello())
                 "ping" -> ok(id, JSONObject().put("ok", true).put("revision", bridge.registry.revision()))
-                "tools/list" -> ok(id, bridge.registry.manifest(bridge.disabledTools()))
+                "tools/list" -> ok(id, bridge.registry.manifest(bridge.hiddenTools()))
                 "tools/call" -> {
                     val params = request.optJSONObject("params") ?: JSONObject()
                     val name = params.optString("name")
@@ -37,12 +37,28 @@ internal class AgentBroker(private val bridge: AgentBridge) {
                     }
                     val tool = bridge.registry.get(name)
                         ?: return error(id, -32601, "Unknown tool $name")
+                    // What this phone can actually run, before the call reaches the handler.
+                    bridge.profile.checkRequirement(tool.requires)?.let { unmet ->
+                        return ok(
+                            id,
+                            toolError("${tool.name} is unavailable on this phone: ${unmet.reason}. ${unmet.fix}"),
+                        )
+                    }
                     // Elevation is per call: apps.launch is routine, but apps.launch root=true is not.
                     if (tool.destructive || tool.escalates(arguments)) {
-                        approvalProblem(tool, arguments, session)?.let { return error(id, -32000, it) }
+                        approvalProblem(tool, arguments, session)?.let { return ok(id, toolError(it)) }
                     }
-                    val result = tool.handler(arguments, AgentCall(bridge.context, session, name))
-                    ok(id, JSONObject().put("result", jsonOf(result)).put("isError", false))
+                    // A tool that throws is a tool result the model can read and retry from, not a
+                    // broken JSON-RPC response the harness treats as the server falling over.
+                    try {
+                        val result = tool.handler(arguments, AgentCall(bridge.context, session, name))
+                        ok(id, toolResult(result))
+                    } catch (c: kotlinx.coroutines.CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        Log.w(AgentBridge.TAG, "tool failed: $name", t)
+                        ok(id, toolError(t.message ?: t.toString()))
+                    }
                 }
                 "resources/list" -> ok(id, JSONObject().put("resources", resources()))
                 "resources/read" -> {
@@ -120,19 +136,24 @@ internal class AgentBroker(private val bridge: AgentBridge) {
         .put("revision", bridge.registry.revision())
         .put("version", bridge.versionName())
         .put("guestDir", ContainerPaths.AGENT_GUEST)
-        .put("tools", bridge.registry.toolsJson(bridge.disabledTools()))
+        .put("tools", bridge.registry.toolsJson(bridge.hiddenTools()))
+        .put("unavailable", unavailableJson(bridge.unavailableTools()))
         .put("resources", resources())
-        .put("instructions", bridge.registry.instructions(disabled = bridge.disabledTools()))
+        .put("instructions", bridge.registry.instructions(disabled = bridge.hiddenTools()))
         .put("config", bridge.config())
         .put("state", bridge.stateText().take(MAX_STATE))
 
     private fun resources(): JSONArray = JSONArray().apply {
         put(resource("tessera://state", "Phone state", "How this phone and its Linux system are set up right now."))
         put(resource("tessera://capabilities", "Capabilities", "Every tool this Tessera build exposes, with its schema."))
+        put(resource("tessera://profile", "Device profile", "What this phone answered: build, privilege, cmd services, features, shell permissions, default handlers, and the tools it cannot run."))
         put(resource("tessera://changelog", "Changelog", "Tools added or changed, newest first, since earlier runs."))
         put(resource("tessera://apps", "Apps", "Launchable Linux apps and shortcuts, with their permissions."))
         put(resource("tessera://info", "Info", "Tessera version, Android version, privilege and backend."))
         put(resource("tessera://doctor", "Doctor", "The live setup check: bridge, guest, displays, harnesses, Android killers."))
+        for (pkg in listAppCards(bridge)) {
+            put(resource("tessera://app/$pkg", "App card: $pkg", "Capability card scanned by apps.mcpfy for $pkg: metadata, launcher, activities, services, receivers, providers and intents discovered on this phone."))
+        }
     }
 
     private fun resource(uri: String, name: String, description: String) = JSONObject()
@@ -143,12 +164,17 @@ internal class AgentBroker(private val bridge: AgentBridge) {
 
     private suspend fun readResource(uri: String, session: String?): String = when (uri) {
         "tessera://state" -> bridge.stateText()
-        "tessera://capabilities" -> bridge.registry.manifest().toString(2)
+        "tessera://capabilities" -> bridge.registry.manifest(bridge.hiddenTools()).toString(2)
+        "tessera://profile" -> bridge.profileText()
         "tessera://changelog" -> bridge.changelog().toString(2)
         "tessera://apps" -> callForResource("apps.list", JSONObject(), session)
         "tessera://info" -> callForResource("tessera.info", JSONObject(), session)
         "tessera://doctor" -> callForResource("tessera.doctor", JSONObject(), session)
-        else -> throw IllegalArgumentException("Unknown resource $uri")
+        else -> when {
+            uri.startsWith("tessera://app/") ->
+                readAppCard(bridge, uri.removePrefix("tessera://app/")).toString(2)
+            else -> throw IllegalArgumentException("Unknown resource $uri")
+        }
     }
 
     private suspend fun callForResource(name: String, args: JSONObject, session: String?): String {
@@ -190,6 +216,14 @@ internal class AgentBroker(private val bridge: AgentBridge) {
 
         fun ok(id: Any?, result: JSONObject): JSONObject =
             JSONObject().put("jsonrpc", "2.0").put("id", id ?: JSONObject.NULL).put("result", result)
+
+        /** The bridge's inner envelope for a tool result: the shim turns it into MCP content. */
+        fun toolResult(value: Any?): JSONObject =
+            JSONObject().put("result", jsonOf(value)).put("isError", false)
+
+        /** A tool that refused or failed: a readable result with isError, never a protocol error. */
+        fun toolError(message: String): JSONObject =
+            JSONObject().put("result", message).put("isError", true)
 
         fun error(id: Any?, code: Int, message: String): JSONObject =
             JSONObject().put("jsonrpc", "2.0").put("id", id ?: JSONObject.NULL)

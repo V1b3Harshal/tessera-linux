@@ -52,8 +52,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * the app executes it in-process with the rights the user already granted.
  *
  * The socket lives under the app's data directory, so other Android apps cannot reach it;
- * callers also prove they read the token file. Root and adb callers could reach it anyway,
- * which is the same trust boundary as [com.daryan.tessera.ui.labs.LabTriggerProvider].
+ * callers also prove they read the token file. Root callers could reach it anyway,
+ * which is the same trust boundary as the agent's own listener.
  *
  * This class is the listener: socket, client threads, token authentication and admission.
  * What a request means is [AgentBroker]'s job.
@@ -72,6 +72,12 @@ class AgentBridge(
     /** The user's yes/no policy for tools that change the phone. */
     val permissions = AgentPermissions(File(dir, "agent-permissions.json"))
 
+    /** What this phone offers: probed facts and tool requirements gated against them. */
+    val profile = DeviceProfileStore(this)
+
+    @Volatile
+    private var profileScope: CoroutineScope? = null
+
     /**
      * Destructive calls waiting on the user. App-scoped, so a prompt shows in whichever screen
      * is in front and answering it does not depend on the launcher being alive.
@@ -79,7 +85,7 @@ class AgentBridge(
     val approvals = AgentApprovals(context, container, permissions)
 
     /**
-     * Launches an app with the UI's full pipeline (drives, USB, phone adb). The view model sets
+     * Launches an app with the UI's full pipeline (drives, USB). The view model sets
      * it while it exists; the fallback below handles the common PRoot and chroot cases.
      */
     @Volatile
@@ -138,16 +144,33 @@ class AgentBridge(
         ensureUserFiles()
         writeToken()
         registerAgentTools(this)
-        registerAgentLabTools(this)
+        registerCompanionTools(this)
         registerAgentSetupTools(this)
+        registerDeviceTools(this)
+        registerRecipeTools(this)
+        registerDeviceUiTools(this)
+        registerMacroTools(this)
+        registerCommsTools(this)
+        registerAppTools(this)
         copyShim()
         recordChangelog()
         startServer()
+        // The probe shells out, so it never holds up the socket. When it changes which tools the
+        // phone can run, connected harnesses reload their list.
+        profileScope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scope ->
+            scope.launch {
+                val before = unavailableTools().keys
+                runCatching { profile.ensureFresh() }
+                if (unavailableTools().keys != before) toolsChanged()
+            }
+        }
         Log.i(TAG, "agent bridge on ${socketFile.absolutePath}, ${registry.size} tools, revision ${registry.revision()}")
     }
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
+        profileScope?.cancel()
+        profileScope = null
         runCatching { server?.close() }
         runCatching { serverSocket?.close() }
         server = null
@@ -156,6 +179,15 @@ class AgentBridge(
         clients.clear()
         socketFile.delete()
     }
+
+    /** Tools the profile says this phone cannot run right now, with the reason and fix. */
+    fun unavailableTools(): Map<String, Unmet> = profile.unavailable(registry.all())
+
+    /** Every reason a tool is not listed: user-disabled in config, or unmet on this phone. */
+    fun hiddenTools(): Set<String> = disabledTools() + unavailableTools().keys
+
+    /** The profile as a resource; refreshes when the build or privilege state moved. */
+    suspend fun profileText(): String = profile.report(profile.ensureFresh()).toString(2)
 
     /** Tells connected harnesses that the tool list changed, so MCP clients reload it. */
     fun toolsChanged() {

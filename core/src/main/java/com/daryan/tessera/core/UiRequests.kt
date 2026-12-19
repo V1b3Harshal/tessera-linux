@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * rather than stealing the foreground from the user.
  */
 object UiRequests {
-    enum class Surface { APPS, FILES, SESSIONS, LABS, SETUP }
+    enum class Surface { APPS, FILES, SESSIONS, SETUP }
 
     sealed interface Request {
         data class Tab(val surface: Surface) : Request

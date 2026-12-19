@@ -25,23 +25,8 @@
     <!-- Shizuku: a way to run as root or adb's shell when su isn't available (Privilege). -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
-    <!-- Labs' hiding watch needs to know which app is in front; the grant is the Usage access
-         switch in Settings, and declaring the permission is what puts Tessera on that page. -->
-    <uses-permission
-        android:name="android.permission.PACKAGE_USAGE_STATS"
-        tools:ignore="ProtectedPermissions" />
-    <!-- Granted silently by the shell the same way the Usage access op is: these two are what
-         make the watch and the assistant swap work without a trip through Settings. -->
-    <uses-permission
-        android:name="android.permission.DUMP"
-        tools:ignore="ProtectedPermissions" />
-    <uses-permission
-        android:name="android.permission.WRITE_SECURE_SETTINGS"
-        tools:ignore="ProtectedPermissions" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-
-    <!-- Labs lists other apps' accessibility services and VPN clients; package visibility would
-         otherwise hide them all. Narrow on purpose: these intents, not QUERY_ALL_PACKAGES. -->
+    <!-- Package visibility for the companion apps Tessera checks and hands work to. Narrow on
+         purpose: explicit packages and the intents it launches, not QUERY_ALL_PACKAGES. -->
     <queries>
         <!-- Pages open in the phone's browser, and screens in AVNC. -->
         <intent>
@@ -63,14 +48,8 @@
             <category android:name="android.intent.category.APP_BROWSER" />
         </intent>
         <package android:name="com.gaurav.avnc" />
-        <!-- Shell work goes to aShellYou; Labs checks its version and opens its screens. -->
+        <!-- Shell work goes to aShellYou; its screens open through deeplinks. -->
         <package android:name="in.hridayan.ashell" />
-        <intent>
-            <action android:name="android.accessibilityservice.AccessibilityService" />
-        </intent>
-        <intent>
-            <action android:name="android.net.VpnService" />
-        </intent>
         <!-- Shizuku, Shizuku Next and OmniShizuku: Setup checks which is installed. -->
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.krishna.omnishizuku" />
@@ -152,8 +131,6 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs Linux container sessions, installs and their network in the background" />
         </service>
-
-        <!-- Labs declares its own services, boot receiver and content provider (labs/). -->
 
         <!-- Tessera in Android's "Open with" and "Share" menus, under a name that says what it
              does there. MainActivity tells these apart by this component (SharedIn). -->

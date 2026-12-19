@@ -33,7 +33,7 @@ class LauncherNavigationTest {
     @Test fun everyDockDestinationOpensAndAppsComesBack() {
         // The dock is the launcher's own surface: if it is here, the launcher drew.
         compose.onNodeWithContentDescription("Apps").assertExists()
-        listOf("Files", "Sessions", "Labs", "Setup", "Apps").forEach { destination ->
+        listOf("Files", "Sessions", "Setup", "Apps").forEach { destination ->
             compose.onNodeWithContentDescription(destination).performClick()
             compose.waitForIdle()
             compose.onNodeWithContentDescription(destination).assertExists()

@@ -215,12 +215,11 @@ class SessionManager(
     private val usbDevices = ConcurrentHashMap<String, UsbBridge.Opened>()
 
     /**
-     * [usb]: the app's USB devices, opened for it when it runs in PRoot ([UsbBridge]). [adb]:
-     * where it reaches this phone's adbd ([PhoneAdb]).
+     * [usb]: the app's USB devices, opened for it when it runs in PRoot ([UsbBridge]).
      */
     /** Must be called on the main thread: TerminalSession binds to the caller's Looper. */
     @Throws(IOException::class)
-    fun launch(app: PermissionManifest, backend: ContainerBackend, usb: UsbBridge.Opened? = null, adb: String? = null): RunningSession {
+    fun launch(app: PermissionManifest, backend: ContainerBackend, usb: UsbBridge.Opened? = null): RunningSession {
         // An id whose leftovers can be cleared: a chroot session's files are root's, which the app
         // can't delete, and a PRoot session reusing its directory found the window watcher's
         // command pipe there unusable (PermissionError, and no Android task per window).
@@ -242,7 +241,6 @@ class SessionManager(
             usbFds = if (backend is ProotBackend) usb?.fds.orEmpty() else emptyMap(),
             theme = app.gui && appearance?.forApp(app.id) != null,
             flatpak = app.gui && app.flatpak != null,
-            adb = adb,
             // A desktop scales its own title bars and dock (rescaleDesktop), so it stays stretched.
             uiScale = if (app.gui && !app.desktop) {
                 nextUiScale.remove(app.id)?.takeIf { System.currentTimeMillis() - it.second < 10_000 }?.first

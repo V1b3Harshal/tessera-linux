@@ -144,7 +144,6 @@ dependencies {
     implementation(libs.xz)
     implementation(project(":core"))
     implementation(project(":container"))
-    implementation(project(":labs"))
     implementation(project(":agent"))
     implementation(project(":lorie"))
     implementation(libs.termux.terminal.view)

@@ -81,6 +81,27 @@ object AgentDoctor {
         )
         check("bridge.socket", "Bridge socket", bridge.socketFile.exists(), bridge.socketFile.path, "Restart Tessera")
 
+        // What the phone answers right now, and which tools this device cannot run.
+        val profile = runCatching { bridge.profile.refresh() }.getOrNull()
+        if (profile == null) {
+            check("phone.profile", "Phone profile", false, "probe failed", "Run device.profile")
+        } else {
+            val unmet = bridge.unavailableTools()
+            val detail = if (unmet.isEmpty()) {
+                "api ${profile.sdk}, backend ${profile.backend ?: "none"}, ${profile.services.size} cmd services, " +
+                    "${profile.features.size} features, ${profile.shellPermissions.size} shell permissions"
+            } else {
+                "${unmet.size} unavailable: " + unmet.entries.take(4).joinToString("; ") {
+                    "${it.key} (${it.value.reason} -> ${it.value.fix})"
+                }
+            }
+            check(
+                "phone.profile", "Phone profile", unmet.isEmpty(), detail,
+                if (unmet.isNotEmpty()) "Start Shizuku-Next or follow the fixes in tessera.capabilities" else null,
+                warn = true,
+            )
+        }
+
         // Things the rest of the app only notices when someone asks about a failure.
         val paths = bridge.container.paths
         val native = runCatching { NativeLibraries.missing(paths.nativeLibDir, NativeLibraries.required).size }.getOrDefault(0)
@@ -338,6 +359,9 @@ object AgentDoctor {
             }
         }
 
+        val beforeProfile = bridge.unavailableTools().keys
+        runCatching { bridge.profile.refresh(force = true) }
+        if (bridge.unavailableTools().keys != beforeProfile) bridge.toolsChanged()
         val after = run(bridge)
         return JSONObject()
             .put("repaired", done)

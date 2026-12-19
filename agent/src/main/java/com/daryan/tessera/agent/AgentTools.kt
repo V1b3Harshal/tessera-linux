@@ -21,15 +21,11 @@ import com.daryan.tessera.container.HostProbe
 import com.daryan.tessera.core.PermissionManifest
 import com.daryan.tessera.core.Permissions
 import com.daryan.tessera.container.Privilege
-import com.daryan.tessera.ui.labs.DebloatRunner
-import com.daryan.tessera.ui.labs.IntentRunner
-import com.daryan.tessera.ui.labs.Lab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import com.daryan.tessera.core.DisplayViewer
 
 /**
  * The tools themselves. Each one wraps something the app already does; none reimplements a
@@ -748,7 +744,7 @@ internal fun registerAgentTools(bridge: AgentBridge) {
         "shell.device",
         "device",
         "Run a shell command on Android",
-        "Runs a command as root (su) or with adb's identity (Shizuku). This is the escape hatch for anything no other tool covers: pm, settings, cmd, dumpsys, logcat, ip.",
+        "Runs a command as root (su) or with Shizuku's shell identity. This is the escape hatch for anything no other tool covers: pm, settings, cmd, dumpsys, logcat, ip.",
         objectSchema(
             JSONObject()
                 .put("command", stringProperty("The shell command, run with /system/bin/sh."))
@@ -756,16 +752,17 @@ internal fun registerAgentTools(bridge: AgentBridge) {
             required = listOf("command"),
         ),
         destructive = true,
+        requires = ToolRequirement(privilege = true),
     ) { args, _ ->
         val command = args.requireString("command")
         val timeout = args.optLong("timeoutMs", 120_000).coerceIn(1_000, 600_000)
         val su = bridge.su
         // A command that ran keeps returning its code and streams, whatever the exit; only the
         // cases where nothing ran (or it never finished) are errors, each with its own reason.
-        val exec = when (val result = Lab.execResult(context, su, command, timeout)) {
+        val exec = when (val result = Privilege.execResult(context, su, command, timeout)) {
             is Privilege.ExecResult.Exit -> result
             else -> throw IllegalStateException(
-                Lab.failureMessage(result, timeout) ?: "Privileged command failed",
+                Privilege.failureMessage(result, timeout) ?: "Privileged command failed",
             )
         }
         JSONObject()
@@ -787,13 +784,14 @@ internal fun registerAgentTools(bridge: AgentBridge) {
             required = listOf("namespace", "key"),
         ),
         readOnly = true,
+        requires = ToolRequirement(privilege = true),
     ) { args, _ ->
         val namespace = settingNamespace(args.requireString("namespace"))
         val key = args.requireString("key")
         JSONObject()
             .put("namespace", namespace)
             .put("key", key)
-            .put("value", Lab.setting(context, bridge.su, namespace, key) ?: JSONObject.NULL)
+            .put("value", Privilege.setting(context, bridge.su, namespace, key) ?: JSONObject.NULL)
     }
 
     add(
@@ -809,11 +807,12 @@ internal fun registerAgentTools(bridge: AgentBridge) {
             required = listOf("namespace", "key", "value"),
         ),
         destructive = true,
+        requires = ToolRequirement(privilege = true),
     ) { args, _ ->
         val namespace = settingNamespace(args.requireString("namespace"))
         val key = args.requireString("key")
         val value = args.requireString("value")
-        val ok = Lab.putSetting(context, bridge.su, namespace, key, value)
+        val ok = Privilege.putSetting(context, bridge.su, namespace, key, value)
         JSONObject().put("ok", ok).put("namespace", namespace).put("key", key).put("value", value)
     }
 
@@ -829,6 +828,7 @@ internal fun registerAgentTools(bridge: AgentBridge) {
             ),
         ),
         readOnly = true,
+        requires = ToolRequirement(privilege = true),
     ) { args, _ ->
         val filter = args.optionalString("filter") ?: "all"
         val flag = when (filter) {
@@ -836,7 +836,7 @@ internal fun registerAgentTools(bridge: AgentBridge) {
             "system" -> " -s"
             else -> ""
         }
-        val names = Lab.lines(context, bridge.su, "pm list packages$flag")
+        val names = Privilege.lines(context, bridge.su, "pm list packages$flag")
             .map { it.removePrefix("package:").trim() }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -883,7 +883,6 @@ internal fun registerAgentTools(bridge: AgentBridge) {
                 .put("root", booleanProperty("Run as root inside the container."))
                 .put("usb", booleanProperty("All USB devices."))
                 .put("drives", booleanProperty("USB drives and SD cards."))
-                .put("adb", booleanProperty("Control this phone's adb."))
                 .put("filesystem", stringProperty("JSON array of {path, mountAt, readOnly} grants."))
                 .put("devices", stringProperty("JSON array of /dev paths.")),
             required = listOf("id"),
@@ -902,7 +901,6 @@ internal fun registerAgentTools(bridge: AgentBridge) {
             root = args.optBoolean("root", current.root),
             usb = args.optBoolean("usb", current.usb),
             drives = args.optBoolean("drives", current.drives),
-            adb = args.optBoolean("adb", current.adb),
             filesystem = args.optString("filesystem").takeIf { it.isNotBlank() }?.let { text ->
                 JSONArray(text).let { array ->
                     (0 until array.length()).map { i ->
@@ -941,7 +939,6 @@ private fun permissionsJson(p: Permissions): JSONObject = JSONObject()
     .put("root", p.root)
     .put("usb", p.usb)
     .put("drives", p.drives)
-    .put("adb", p.adb)
     .put(
         "filesystem",
         JSONArray().also { out ->

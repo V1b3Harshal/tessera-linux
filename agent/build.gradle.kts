@@ -5,8 +5,8 @@ plugins {
 
 /**
  * The MCP bridge and the tools it exposes: the socket and its admission, the tool registry and
- * the policy that decides what may run without asking. It drives the container and the labs, and
- * knows nothing about the launcher's screens; the app supplies the host and starts it.
+ * the policy that decides what may run without asking. It drives the container and the companion
+ * apps, and knows nothing about the launcher's screens; the app supplies the host and starts it.
  */
 android {
     namespace = "com.daryan.tessera.agent"
@@ -30,8 +30,6 @@ dependencies {
     // The bridge's public surface speaks core models and the container host it drives.
     api(project(":core"))
     api(project(":container"))
-    // The lab tools call the phone-side runners; nothing public exposes them.
-    implementation(project(":labs"))
 
     implementation(libs.kotlinx.serialization.json)
     // A session's terminal handle is the emulator's own type (sessions.list, sessions.window).
