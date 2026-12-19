@@ -52,6 +52,9 @@ internal class LauncherUi {
     /** Settings, Health check: the doctor's answers with a Repair button. */
     var showDoctor: Boolean by mutableStateOf(false)
 
+    /** Settings, Agent permissions: Allow, Ask or Deny for each destructive tool, or all at once. */
+    var showAgentPermissions: Boolean by mutableStateOf(false)
+
     /** Customizing the home screen: dragging icons, its settings, and one app's icon color. */
     var editingHome: Boolean by mutableStateOf(false)
     var homeSettings: Boolean by mutableStateOf(false)

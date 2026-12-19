@@ -117,6 +117,10 @@ fun SettingsScreen(
     onCheckUpdates: () -> Unit,
     onOpenUpdate: () -> Unit,
     onOpenDoctor: () -> Unit,
+    /** Whether every destructive agent tool is allowed without asking. */
+    agentAllAllowed: Boolean,
+    onAgentAllowAll: (Boolean) -> Unit,
+    onOpenAgentPermissions: () -> Unit,
     onClose: () -> Unit,
 ) {
     val back = rememberBackSwipe(onBack = onClose)
@@ -276,6 +280,18 @@ fun SettingsScreen(
             }
 
             Group("Tessera") {
+                Row(
+                    LauncherIcons.Spark, "Agent permissions",
+                    if (agentAllAllowed) "Allow all is on: every destructive tool runs without asking. Tap to change individual tools"
+                    else "Destructive tools ask first. Tap to allow all or choose Ask, Allow or Deny per tool",
+                    onClick = onOpenAgentPermissions,
+                )
+                Row(
+                    LauncherIcons.Spark, "Allow all agent tools",
+                    if (agentAllAllowed) "On: every destructive tool runs without asking"
+                    else "Off: destructive tools ask first unless you allowed them",
+                    action = { androidx.compose.material3.Switch(checked = agentAllAllowed, onCheckedChange = onAgentAllowAll) },
+                )
                 Row(
                     LauncherIcons.Bug, "Health check",
                     "Check the bridge, Linux and the displays, and repair what is broken. The same checks an agent runs",

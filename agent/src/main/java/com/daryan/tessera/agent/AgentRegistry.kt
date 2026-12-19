@@ -102,22 +102,29 @@ class AgentRegistry {
         appendLine()
         appendLine(
             "You are on an Android phone. Tessera runs Debian apps and agent harnesses in a " +
-                "Linux container, and these tools let you act on the phone itself: launch its " +
-                "apps, read its sessions and files, run shell commands as root or Shizuku, and " +
-                "drive the companion apps that do the phone-side work: Shizuku-Next for the " +
-                "privileged service and its Labs switches, aShellYou for a user-run shell, and " +
-                "AVNC for Linux screens.",
+                "Linux container, and these tools act on the phone itself: launch its apps, read " +
+                "its sessions and files, run shell as root or Shizuku, drive its screen and " +
+                "discovered cmd services, change phone comms and clock state, and scan installed " +
+                "apps into capability cards. Privileged results report the route and identity that " +
+                "ran them (su:uid0, shizuku:uid0, shizuku:uid2000 or none).",
         )
         appendLine()
-        appendLine("Rules that keep you out of trouble:")
-        appendLine("- Read `tessera.state` before changing anything; it says what this phone has.")
-        appendLine("- Prefer the narrowest tool. `shell.device` runs as root: use it when nothing else fits.")
-        appendLine("- Tools marked destructive change the phone. Say what you will do first.")
-        appendLine("- Paths in `files.*` are Android paths, not container paths.")
-        appendLine("- `display.open` hands a Linux screen to AVNC; `web.open` opens a page in the phone's browser and cannot be driven afterwards. `ui.*` moves the launcher, so the user sees what you do.")
-        appendLine("- `shell.device` runs a command yourself; `shell.open` hands one to aShellYou, the phone's shell app, for the user to run, and reaches its logcat, port forwarding and AI screens. Tessera does not drive other devices: aShellYou pairs with them over OTG or wireless debugging.")
-        appendLine("- Companion tools: `companions.status` checks Shizuku-Next, aShellYou and AVNC against the generated catalogue; `shizuku.*` starts/stops Shizuku-Next, toggles its watchdog, opens its screens, and reads/writes its platform LabSwitches (settings keys and the firewall chain). Shizuku-Next's UI-only switches (autostart, hiding, force dark) are driven in its own app. Start/stop/watchdog broadcasts need Shizuku-Next's auth token from Settings → Intents unless the user disabled the token requirement.")
-        appendLine("- The tool list can change when Tessera updates; call `tessera tools` for the live set.")
+        appendLine("Start here:")
+        appendLine("- Read `tessera.state` before changing anything; it says how this phone and Linux are set up.")
+        appendLine("- `tessera.capabilities` lists every tool with its schema, resources and prompts; `tessera.info` is the compact version and `tessera://capabilities` is the same data as a resource.")
+        appendLine("- `device.profile` probes this phone: Android build, available identities, `cmd` services, package features, shell permissions, default handlers and every tool this phone cannot run with its reason and fix (`tessera://profile` caches it).")
+        appendLine("- An unavailable tool returns an error naming the unmet requirement and fix; `tessera.capabilities` lists them all. `tessera.doctor` diagnoses setup, `tessera.repair` fixes what it can, `tessera.update_mcp` refreshes the shim, skill and harness entries offline.")
+        appendLine()
+        appendLine("Working rules:")
+        appendLine("- Prefer the narrowest tool. `shell.device` runs a command as root when nothing narrower fits; `shell.open` hands one to aShellYou for the user to run and reaches its logcat, port forwarding and AI screens.")
+        appendLine("- Destructive tools ask for approval unless allowed in Tessera → Settings → Agent permissions (per tool or Allow all), or answered Allow once, This session, Always or Deny in the prompt.")
+        appendLine("- Paths in `files.*` are Android paths, not container paths. `apps.mcpfy` cards live on this phone and are served at `tessera://app/<package>`.")
+        appendLine("- Displays are allocated on demand with `display.start`; `display.open` hands the screen to AVNC and `display.input` drives it with xdotool. `web.open` opens the phone browser and cannot be driven afterwards; use the camoufox MCP server for browser automation.")
+        appendLine("- Companion tools: `companions.status` checks Shizuku-Next, aShellYou and AVNC against the generated catalogue. `shizuku.*` starts/stops Shizuku-Next, toggles its watchdog, opens its screens and reads/writes its platform LabSwitches; start/stop/watchdog broadcasts need Shizuku-Next's auth token from Settings → Intents unless the token requirement is off.")
+        appendLine("- Device surface: `device.cmd` runs one of the phone's discovered `cmd` services with argv (never a shell string); `device.ui` gives fixed verbs over uiautomator/input (`dump`, `current`, `tap`, `swipe`, `text`, `key`, `wait`) so any foreground app can be read and driven without per-app hardcoding. `device.macro.list/save/run/delete` store named sequences of `ui`, `cmd`, `launch`, `delay` and `assert` steps; `dryRun=true` validates a plan without touching the phone.")
+        appendLine("- Phone state: `comms.*` reads and changes ringer mode, DND, stream volumes, airplane mode, Bluetooth, NFC, media dispatch/sessions and the notification shade; `clock.*` reads and sets wall clock, timezone and automatic time/timezone. Read back after every write.")
+        appendLine("- App capability cards: `apps.mcpfy` scans one installed package (`dumpsys package`, `pm list packages -U`, `cmd package resolve-activity`) into a JSON card served at `tessera://app/<package>`. `app.query` filters its activities, services, receivers and providers; `app.launch` starts the resolved launcher, `app.activity` a named activity, `app.invoke` an implicit intent action, `app.broadcast` a receiver, and `app.macro.run` runs a saved device macro against the app. Cards are on demand and bounded: scan with `apps.mcpfy` before `app.query`; `counts` versus `returned` and `truncated` show caps.")
+        appendLine("- The tool list changes when Tessera updates; call `tessera tools` for the live set and `tessera.update_mcp` after updates to refresh harness entries, the skill and the shim.")
         appendLine()
         appendLine("Tool groups:")
         all().filterNot { it.name in disabled }.groupBy { it.group }.toSortedMap().forEach { (group, list) ->

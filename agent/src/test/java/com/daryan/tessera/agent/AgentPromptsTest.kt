@@ -9,7 +9,7 @@ import org.junit.Test
 class AgentPromptsTest {
     @Test fun `every prompt has a name, a description and text that names real tools`() {
         val prompts = AgentPrompts.all()
-        assertTrue(prompts.size >= 4)
+        assertTrue(prompts.size >= 6)
         prompts.forEach { prompt ->
             assertTrue(prompt.name.isNotBlank())
             assertTrue(prompt.description.isNotBlank())
@@ -19,7 +19,29 @@ class AgentPromptsTest {
         assertTrue("opencode" in setup)
         assertTrue("tessera.doctor" in setup)
         assertTrue("tessera.repair" in setup)
+        assertTrue("device.profile" in setup)
+        assertTrue("apps.mcpfy" in setup)
         assertTrue("/run/tessera/tessera-mcp" in setup)
+    }
+
+    @Test fun `app card prompt names the package and capability-card verbs`() {
+        val text = AgentPrompts.all().first { it.name == "scan-an-app" }.text(mapOf("package" to "com.example.app"))
+        assertTrue("com.example.app" in text)
+        assertTrue("apps.mcpfy" in text)
+        assertTrue("app.query" in text)
+        assertTrue("app.launch" in text)
+        assertTrue("app.macro.run" in text)
+        assertTrue("tessera://app/com.example.app" in text)
+    }
+
+    @Test fun `device prompt names the phone surface tools`() {
+        val text = AgentPrompts.all().first { it.name == "drive-the-phone" }.text(mapOf("task" to "turn on DND"))
+        assertTrue("turn on DND" in text)
+        assertTrue("device.profile" in text)
+        assertTrue("device.ui" in text)
+        assertTrue("device.cmd" in text)
+        assertTrue("comms." in text)
+        assertTrue("clock." in text)
     }
 
     @Test fun `a prompt names the app the caller asked for`() {

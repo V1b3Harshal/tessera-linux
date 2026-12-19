@@ -33,8 +33,8 @@ internal object AgentPrompts {
             1. Call tessera.doctor. If any check fails, call tessera.repair (packages=true when xdotool is missing, system=true only if the user agrees to change Android settings), then tessera.doctor again.
                If the harness still lists old Tessera tools, call tessera.update_mcp: it refreshes the shim, skill and harness entries from this build without internet.
             2. In $harness, add a local stdio MCP server named tessera whose command is /run/tessera/tessera-mcp. Do not edit a config file by hand if the harness has a command for it (opencode mcp add, for example).
-            3. Restart or reload $harness, then list its MCP servers. tessera must be connected, and its tools must include tessera.info, display.start and tessera.doctor.
-            4. Call tessera.info and tessera.capabilities, and report the revision and tool count.
+            3. Restart or reload $harness, then list its MCP servers. tessera must be connected, and its tools must include tessera.info, display.start, device.profile, apps.mcpfy and tessera.doctor.
+            4. Call tessera.info, tessera.capabilities and device.profile, and report the revision, tool count and unavailable tools.
             If a step fails, call tessera.doctor and report the failing check id, its detail and its fix.
             """.trimIndent()
         },
@@ -86,6 +86,7 @@ internal object AgentPrompts {
             3. Call tessera.repair. Add packages=true to install missing guest packages. Add system=true only with the user's agreement, because it changes an Android setting.
             4. Call tessera.doctor again. A repair is done only when the failed checks are ok.
             5. If something still fails, report the check id, the detail, and the exact command from its fix field. Do not reinstall Linux: a reinstall does not change the bridge, the namespaces or the ports.
+            6. If a tool reports this phone cannot run it, call tessera.capabilities or device.profile and quote the unmet requirement and its fix.
             """.trimIndent()
         },
         Prompt(
@@ -132,8 +133,42 @@ internal object AgentPrompts {
             3. For a command the user should see, approve or keep using, call shell.open with command. It opens aShellYou with the command in its input and does not run it. Start aShellYou fresh for the text to land; say that the user presses run.
             4. For another phone or an OTG device, don't pretend Tessera drives it: call shell.open so aShellYou pairs with it over wireless debugging or USB, and let the user work there.
             5. shell.open screen=logcat, ports or ai opens those aShellYou screens instead.
-            6. To start or stop Shizuku-Next, toggle its watchdog, or read/write its platform LabSwitches, use the shizuku.* tools; they need Shizuku-Next's auth token from Settings → Intents unless the user turned the token requirement off.
+            6. To start or stop Shizuku-Next, toggle its watchdog, or read/write its platform LabSwitches, use the shizuku.* tools; they need Shizuku-Next's auth token from Settings → Intents unless the user turned the token requirement off. `device.cmd` reaches discovered cmd services and `device.profile` maps them.
             7. Read output back before reporting. Never call shell.device with destructive commands (rm -rf, pm uninstall, reboot) unless the user asked for exactly that.
+            """.trimIndent()
+        },
+        Prompt(
+            "scan-an-app",
+            "Scan and drive an installed app",
+            "Scan one Android package into a capability card, find the right route, then launch or invoke it reliably.",
+            listOf("package" to "Android package id to scan and drive"),
+        ) { args ->
+            val pkg = args["package"].orEmpty().ifBlank { "the package" }
+            """
+            Work with $pkg through Tessera's app capability card instead of guessing components.
+
+            1. Call apps.mcpfy with package=$pkg. It reads `dumpsys package`, `pm list packages -U` and `cmd package resolve-activity`, stores the card as `tessera://app/$pkg`, and returns counts, returned and truncated caps.
+            2. Read the card with the MCP resource `tessera://app/$pkg` or filter it with app.query (kind, action, category, data, mimeType, component, text, limit). Check the metadata block and launcher first; note truncated arrays so a missing route is not assumed absent.
+            3. Start a route with app.launch for the launcher, app.activity for a named activity, app.invoke for an implicit action/data/MIME/categories, or app.broadcast for a receiver. Each verb resolves live, reports route and identity, and fails closed when the route does not resolve.
+            4. For a repeatable flow, save a device macro with device.macro.save, then run it against the app with app.macro.run (dryRun=true validates the plan first).
+            5. Report the exact route, component, identity and any truncated caps or resolution failure.
+            """.trimIndent()
+        },
+        Prompt(
+            "drive-the-phone",
+            "Drive the phone surface",
+            "Read what this phone exposes, operate the foreground UI, run discovered cmd services and saved macros, and change comms or clock state safely.",
+            listOf("task" to "the phone task to perform"),
+        ) { args ->
+            val task = args["task"].orEmpty().ifBlank { "the task" }
+            """
+            Perform $task directly on this phone.
+
+            1. Call device.profile (refresh=true after installing or changing something) to see the build, privileged identities, discovered cmd services, package features and any unavailable tools with their fixes.
+            2. Observe before acting: device.ui with verb=current reports the foreground activity; verb=dump returns bounded nodes with bounds and centers. Drive it with device.ui verb=tap (x/y or selector), swipe, text, key or wait. Prefer selectors over guessed coordinates.
+            3. For a discovered cmd service, call device.cmd with service and argv. For a multi-step flow, save it with device.macro.save (ui, cmd, launch, delay, assert; at most 64 steps) and run with device.macro.run; use dryRun=true to validate first.
+            4. Phone state: comms.* reads and changes ringer, DND, volume streams, airplane, Bluetooth, NFC, media and the notification shade; clock.* handles wall clock, timezone and automatic time. Read back after every write and report the identity and route.
+            5. If a tool is unavailable, quote the reason and fix from device.profile or tessera.capabilities instead of guessing another route.
             """.trimIndent()
         },
     )

@@ -468,7 +468,7 @@ def skill_text(hello, extra=""):
     lines = [
         "---",
         "name: Tessera",
-        "description: Control this Android phone and its Linux apps from inside Tessera's container. Use for launching apps, reading sessions, files, shell as root/adb, and Labs.",
+        "description: Control this Android phone and its Linux apps from inside Tessera's container. Use for launching apps, reading sessions, files and shell as root/adb, driving device UI/cmd/macros, phone comms and clock, and scanning installed apps into capability cards.",
         "---",
         "",
         "<!-- tessera:generated revision=%s — Tessera rewrites this file when its tools change," % (hello or {}).get("revision", "unknown"),
@@ -478,22 +478,49 @@ def skill_text(hello, extra=""):
         "# Tessera",
         "",
         "You are in a Debian container on an Android phone, run by Tessera. The `tessera` MCP",
-        "server is your hands on the phone: it can launch the phone's Linux apps, read what they",
-        "printed, touch shared storage, run shell commands as root or adb, and use Labs.",
+        "server is your hands on the phone: it launches the phone's Linux apps, reads what they",
+        "printed, touches shared storage, runs shell commands as root or adb, drives the Android",
+        "device UI, cmd services, macros, comms and clock, and scans installed apps into",
+        "capability cards.",
         "",
-        "The live tool list is authoritative. Run `tessera-mcp tools`, or call the MCP tool",
-        "`tessera.info` and `tessera.state` first. If a tool you remember is missing, Tessera",
-        "changed: the list here was generated at revision `%s`." % (hello or {}).get("revision", "unknown"),
+        "The live tool list is authoritative. Call the MCP tool `tessera.info` or `tessera.state`",
+        "first; `tessera.capabilities` returns every tool schema, resource and prompt, and",
+        "`device.profile` says which phone features and identities exist. If a tool you remember",
+        "is missing, Tessera changed: the list here was generated at revision `%s`." % (hello or {}).get("revision", "unknown"),
+        "",
+        "## Start here",
+        "",
+        "- `tessera.state` — how this phone and Linux are set up right now.",
+        "- `tessera.capabilities` — full tool schemas, prompt names and resources; `tessera://capabilities` is the same resource.",
+        "- `device.profile` — build, available identities (su, Shizuku root/shell), discovered `cmd` services, package features, default handlers, and unavailable tools with reasons and fixes.",
+        "- `tessera.doctor` — diagnose the bridge, guest, displays and harness entries; `tessera.repair` fixes what it can; `tessera.update_mcp` refreshes the shim, skill and harness entries offline.",
         "",
         "## Working safely",
         "",
-        "- Read `tessera.state` before changing anything.",
-        "- `shell.device` runs as root (su) or as adb (Shizuku). Prefer a narrow tool.",
-        "- Destructive tools are marked; say what you will do before calling one.",
-        "- `files.*` paths are Android paths (`/sdcard/...`), not container paths.",
+        "- Destructive tools ask for approval unless allowed in Tessera → Settings → Agent permissions (per tool or Allow all); the prompt offers Allow once, This session, Always or Deny.",
+        "- `shell.device` runs as root (su) or as Shizuku's adb identity. Prefer the narrowest tool; `files.*` paths are Android paths (`/sdcard/...`), not container paths.",
+        "- Privileged results name the route and identity that ran them (`su:uid0`, `shizuku:uid0`, `shizuku:uid2000`, `none`).",
         "- Use `sessions.log` to diagnose a launch that failed; it holds the app's output.",
+        "- Displays are on demand: `display.start` returns an id and VNC details, `display.open` hands it to AVNC, `display.input` drives it with xdotool. Use the camoufox MCP server for browser automation; `web.open` opens the phone browser and cannot be driven afterwards.",
         "- Your Tessera settings live at `/run/tessera/` (and `~/.tessera/` links there):",
         "  `skill.md` and `config.json`. Rules for how you work belong in your own harness config.",
+        "",
+        "## High-leverage workflows",
+        "",
+        "- **Drive any Android app**: `apps.mcpfy` with the package name scans it into a capability card",
+        "  (`tessera://app/<package>`); `app.query` filters routes by action/kind; then use `app.launch`,",
+        "  `app.activity`, `app.invoke`, or `app.broadcast`. Cards are on demand; `counts` vs `returned` and",
+        "  `truncated` show caps. Run a saved device macro against the app with `app.macro.run`.",
+        "- **Drive the foreground UI**: `device.ui` with verb `dump`/`current` to observe, then `tap`,",
+        "  `swipe`, `text` or `key`; `wait` polls for a selector. `device.macro.save` stores a named",
+        "  `ui`/`cmd`/`launch`/`delay`/`assert` sequence and `device.macro.run` (or `app.macro.run`) runs it;",
+        "  `dryRun=true` validates the plan without touching the phone.",
+        "- **Phone state**: `comms.ringer.*`, `comms.dnd.*`, `comms.volume.*`, `comms.airplane.*`,",
+        "  `comms.bluetooth.*`, `comms.nfc.*`, `comms.media.*`, `comms.shade`, and `clock.*` read or change",
+        "  phone settings. Read back after every write.",
+        "- **Discover before running**: `device.cmd` runs any listed `cmd` service with argv; check",
+        "  `device.profile` for the services this phone exposes. For Shizuku-Next use `shizuku.*`",
+        "  (start/stop/watchdog and platform LabSwitches; auth token from its Settings → Intents).",
         "",
     ]
     for group in sorted(groups):
@@ -509,6 +536,13 @@ def skill_text(hello, extra=""):
         "```",
         "tessera-mcp call apps.list '{\"query\":\"firefox\"}'",
         "tessera-mcp call apps.launch '{\"id\":\"firefox\"}'",
+        "tessera-mcp call device.profile '{}'",
+        "tessera-mcp call apps.mcpfy '{\"package\":\"com.android.settings\"}'",
+        "tessera-mcp call app.query '{\"package\":\"com.android.settings\",\"action\":\"android.intent.action.MAIN\"}'",
+        "tessera-mcp call app.launch '{\"package\":\"com.android.settings\"}'",
+        "tessera-mcp call device.ui '{\"verb\":\"dump\",\"limit\":20}'",
+        "tessera-mcp call device.macro.run '{\"name\":\"my-macro\",\"dryRun\":true}'",
+        "tessera-mcp call comms.ringer.get '{}'",
         "tessera-mcp call sessions.log '{\"id\":\"<session id>\"}'",
         "tessera-mcp call shell.device '{\"command\":\"pm list packages -3\"}'",
         "tessera-mcp call files.list '{\"path\":\"/sdcard/Download\"}'",
@@ -572,10 +606,11 @@ def install(bridge, quiet=False, force=False):
         BEGIN + "\n"
         "## Tessera\n\n"
         "This phone runs Tessera. The `tessera` MCP server is your hands on Android: launch its\n"
-        "Linux apps, read sessions and files, run shell as root or adb, and use Labs. Read\n"
-        "`tessera.state` first, and the MCP tool list for the live tools. Your own rules stay in\n"
-        "your own harness config; the skill at `~/.agents/skills/tessera/SKILL.md` has the\n"
-        "Tessera details.\n"
+        "Linux apps, read sessions and files, run shell as root or adb, drive device UI, cmd\n"
+        "services, macros, comms and clock, and scan installed apps into capability cards. Read\n"
+        "`tessera.state`, `tessera.capabilities` and `device.profile` first; the live MCP tool list\n"
+        "is authoritative. Your own rules stay in your own harness config; the skill at\n"
+        "`~/.agents/skills/tessera/SKILL.md` has the Tessera details.\n"
         + END
     )
     if add_marker_block(home, os.path.join(home, "AGENTS.md"), note, force):

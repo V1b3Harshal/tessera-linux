@@ -117,6 +117,8 @@ internal fun LauncherDialogs(
     val customTabs by vm.tabStore.tabs.collectAsStateWithLifecycle()
     val shortcuts by vm.shortcuts.collectAsStateWithLifecycle()
     val missingPrompt by vm.missingPrompt.collectAsStateWithLifecycle()
+    val agentPermissionRevision by vm.agentPermissionRevision.collectAsStateWithLifecycle()
+    val agentAllAllowed = remember(agentPermissionRevision) { vm.agentAllAllowed() }
     val motion = MaterialTheme.motionScheme
     val storagePromptPrefs = remember { context.getSharedPreferences("launcher", Context.MODE_PRIVATE) }
     var showStoragePrompt by rememberSaveable { mutableStateOf(false) }
@@ -224,6 +226,9 @@ internal fun LauncherDialogs(
             onCheckUpdates = { vm.updates.check(force = true) },
             onOpenUpdate = { updates.available?.let { onOpenLink(it.url) } },
             onOpenDoctor = { ui.showDoctor = true },
+            agentAllAllowed = agentAllAllowed,
+            onAgentAllowAll = vm::setAgentAllowAll,
+            onOpenAgentPermissions = { ui.showAgentPermissions = true },
             onClose = { ui.showSettings = false },
         )
     } }
@@ -233,6 +238,25 @@ internal fun LauncherDialogs(
         enter = slideInVertically(motion.defaultSpatialSpec()) { it } + fadeIn(motion.defaultEffectsSpec()),
         exit = slideOutVertically(motion.fastSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec()),
     ) { PageShown { DoctorScreen(onClose = { ui.showDoctor = false }) } }
+
+    AnimatedVisibility(
+        visible = ui.showAgentPermissions,
+        enter = slideInVertically(motion.defaultSpatialSpec()) { it } + fadeIn(motion.defaultEffectsSpec()),
+        exit = slideOutVertically(motion.fastSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec()),
+    ) { PageShown {
+        val tools = remember(agentPermissionRevision) {
+            vm.agentTools().filter { it.destructive || it.name == "device.ui" }
+        }
+        AgentPermissionsScreen(
+            tools = tools,
+            permissions = vm.agentPermissions,
+            revision = agentPermissionRevision,
+            onAccess = vm::setAgentToolAccess,
+            onAllAccess = vm::setAgentAllAccess,
+            onClearSession = vm::clearAgentSessionGrants,
+            onClose = { ui.showAgentPermissions = false },
+        )
+    } }
 
     agentApproval?.let { request ->
         AgentApprovalDialog(request = request, onAnswer = vm::answerAgentApproval)
