@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Bundle
 import android.os.IBinder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -216,6 +217,199 @@ object Privilege : PrivilegedExecutor {
 
     suspend fun setUidFirewallRule(context: Context, chain: Int, uid: Int, rule: Int): BinderOutcome<Boolean> =
         binderCall(context) { bound -> bound.setUidFirewallRule(chain, uid, rule) }
+
+    // ---- Virtual displays: create, drive and release a private display ----------------------
+
+    /** One virtual display owned by the privileged service; [display] is always > 0. */
+    data class VDisplayInfo(val display: Int, val width: Int, val height: Int, val density: Int)
+
+    data class VDisplayLaunch(
+        val display: Int,
+        val component: String,
+        val placed: Boolean,
+        val top: String,
+        val display0Before: String,
+        val display0After: String,
+        val output: String,
+    )
+
+    data class VDisplayTree(val display: Int, val xml: String, val windows: Int, val waitedMs: Long)
+
+    data class VDisplayText(val display: Int, val route: String, val length: Int)
+
+    data class VDisplayShot(
+        val display: Int,
+        val png: ByteArray,
+        val width: Int,
+        val height: Int,
+        val luma: Int,
+        val scaled: Boolean,
+    )
+
+    private fun requireVirtualDisplay(display: Int) {
+        require(display > 0) {
+            "display $display refused: display 0 is the user's screen; virtual displays use the positive id returned by create"
+        }
+    }
+
+    private suspend fun <T> vdisplayBundle(
+        context: Context,
+        block: (IPrivilegedService) -> Bundle,
+        map: (Bundle) -> T,
+    ): BinderOutcome<T> = binderCall(context) { bound ->
+        val bundle = block(bound)
+        if (!bundle.getBoolean(VirtualDisplayHost.KEY_OK, false)) {
+            throw IllegalStateException(
+                bundle.getString(VirtualDisplayHost.KEY_ERR) ?: "the virtual display service refused the call",
+            )
+        }
+        map(bundle)
+    }
+
+    /** Live capability probe: creates and releases a small display inside the Shizuku service. */
+    suspend fun vdisplayProbe(context: Context): BinderOutcome<Boolean> =
+        vdisplayBundle(context, { it.vdisplayProbe() }) { true }
+
+    suspend fun vdisplayCreate(
+        context: Context,
+        width: Int,
+        height: Int,
+        density: Int,
+    ): BinderOutcome<VDisplayInfo> =
+        vdisplayBundle(context, { it.vdisplayCreate(width, height, density) }) { bundle ->
+            val display = bundle.getInt(VirtualDisplayHost.KEY_DISPLAY, 0)
+            if (display <= 0) {
+                throw IllegalStateException("the display service returned display id $display; refusing a non-virtual display")
+            }
+            VDisplayInfo(
+                display = display,
+                width = bundle.getInt(VirtualDisplayHost.KEY_WIDTH, width),
+                height = bundle.getInt(VirtualDisplayHost.KEY_HEIGHT, height),
+                density = bundle.getInt(VirtualDisplayHost.KEY_DENSITY, density),
+            )
+        }
+
+    suspend fun vdisplayLaunch(
+        context: Context,
+        display: Int,
+        component: String,
+    ): BinderOutcome<VDisplayLaunch> {
+        requireVirtualDisplay(display)
+        return vdisplayBundle(context, { it.vdisplayLaunch(display, component) }) { bundle ->
+            VDisplayLaunch(
+                display = bundle.getInt(VirtualDisplayHost.KEY_DISPLAY, display),
+                component = bundle.getString(VirtualDisplayHost.KEY_COMPONENT).orEmpty(),
+                placed = bundle.getBoolean(VirtualDisplayHost.KEY_PLACED, false),
+                top = bundle.getString(VirtualDisplayHost.KEY_TOP).orEmpty(),
+                display0Before = bundle.getString(VirtualDisplayHost.KEY_DISPLAY0_BEFORE).orEmpty(),
+                display0After = bundle.getString(VirtualDisplayHost.KEY_DISPLAY0_AFTER).orEmpty(),
+                output = bundle.getString(VirtualDisplayHost.KEY_OUTPUT).orEmpty(),
+            )
+        }
+    }
+
+    suspend fun vdisplayTree(
+        context: Context,
+        display: Int,
+        maxNodes: Int,
+        timeoutMs: Int,
+    ): BinderOutcome<VDisplayTree> {
+        requireVirtualDisplay(display)
+        return vdisplayBundle(context, { it.vdisplayTree(display, maxNodes, timeoutMs) }) { bundle ->
+            VDisplayTree(
+                display = bundle.getInt(VirtualDisplayHost.KEY_DISPLAY, display),
+                xml = bundle.getString(VirtualDisplayHost.KEY_XML).orEmpty(),
+                windows = bundle.getInt(VirtualDisplayHost.KEY_WINDOWS, 0),
+                waitedMs = bundle.getLong(VirtualDisplayHost.KEY_WAITED_MS, 0),
+            )
+        }
+    }
+
+    suspend fun vdisplayTap(context: Context, display: Int, x: Int, y: Int): BinderOutcome<Boolean> {
+        requireVirtualDisplay(display)
+        return vdisplayBundle(context, { it.vdisplayTap(display, x, y) }) {
+            it.getBoolean(VirtualDisplayHost.KEY_DISPATCHED, false)
+        }
+    }
+
+    suspend fun vdisplaySwipe(
+        context: Context,
+        display: Int,
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Int,
+    ): BinderOutcome<Boolean> {
+        requireVirtualDisplay(display)
+        return vdisplayBundle(context, { it.vdisplaySwipe(display, x1, y1, x2, y2, durationMs) }) {
+            it.getBoolean(VirtualDisplayHost.KEY_DISPATCHED, false)
+        }
+    }
+
+    suspend fun vdisplayText(
+        context: Context,
+        display: Int,
+        value: String,
+    ): BinderOutcome<VDisplayText> {
+        requireVirtualDisplay(display)
+        return vdisplayBundle(context, { it.vdisplayText(display, value) }) { bundle ->
+            VDisplayText(
+                display = bundle.getInt(VirtualDisplayHost.KEY_DISPLAY, display),
+                route = bundle.getString(VirtualDisplayHost.KEY_ROUTE).orEmpty(),
+                length = bundle.getInt(VirtualDisplayHost.KEY_LENGTH, 0),
+            )
+        }
+    }
+
+    suspend fun vdisplayKey(context: Context, display: Int, keyCode: Int): BinderOutcome<Boolean> {
+        requireVirtualDisplay(display)
+        return vdisplayBundle(context, { it.vdisplayKey(display, keyCode) }) {
+            it.getBoolean(VirtualDisplayHost.KEY_DISPATCHED, false)
+        }
+    }
+
+    suspend fun vdisplayScreenshot(
+        context: Context,
+        display: Int,
+        maxDim: Int,
+    ): BinderOutcome<VDisplayShot> {
+        requireVirtualDisplay(display)
+        return vdisplayBundle(context, { it.vdisplayScreenshot(display, maxDim) }) { bundle ->
+            val png = bundle.getByteArray(VirtualDisplayHost.KEY_PNG)
+                ?: throw IllegalStateException("the display service returned no screenshot bytes")
+            VDisplayShot(
+                display = bundle.getInt(VirtualDisplayHost.KEY_DISPLAY, display),
+                png = png,
+                width = bundle.getInt(VirtualDisplayHost.KEY_WIDTH, 0),
+                height = bundle.getInt(VirtualDisplayHost.KEY_HEIGHT, 0),
+                luma = bundle.getInt(VirtualDisplayHost.KEY_LUMA, 0),
+                scaled = bundle.getBoolean(VirtualDisplayHost.KEY_SCALED, false),
+            )
+        }
+    }
+
+    suspend fun vdisplayRelease(context: Context, display: Int): BinderOutcome<Boolean> {
+        requireVirtualDisplay(display)
+        return vdisplayBundle(context, { it.vdisplayRelease(display) }) {
+            it.getBoolean(VirtualDisplayHost.KEY_RELEASED, false)
+        }
+    }
+
+    suspend fun vdisplayList(context: Context): BinderOutcome<List<VDisplayInfo>> =
+        vdisplayBundle(context, { it.vdisplayList() }) { bundle ->
+            bundle.getStringArray(VirtualDisplayHost.KEY_LINES).orEmpty().mapNotNull { line ->
+                val parts = line.split('\t')
+                val id = parts.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+                if (id <= 0) return@mapNotNull null
+                VDisplayInfo(
+                    display = id,
+                    width = parts.getOrNull(1)?.toIntOrNull() ?: 0,
+                    height = parts.getOrNull(2)?.toIntOrNull() ?: 0,
+                    density = parts.getOrNull(3)?.toIntOrNull() ?: 0,
+                )
+            }
+        }
 
     /** Stops the Shizuku user service, so no root process outlives the launcher. */
     fun stop() {

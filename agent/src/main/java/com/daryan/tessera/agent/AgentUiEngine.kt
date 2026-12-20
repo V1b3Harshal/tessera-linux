@@ -36,6 +36,7 @@ internal data class UiNode(
     val focused: Boolean,
     val selected: Boolean,
     val password: Boolean,
+    val editable: Boolean = false,
 ) {
     /** Compact MCP shape: keep what an agent needs to choose a target, drop fields that are empty or false. */
     fun toJson(): JSONObject = JSONObject().apply {
@@ -57,6 +58,7 @@ internal data class UiNode(
         if (focused) put("focused", true)
         if (selected) put("selected", true)
         if (password) put("password", true)
+        if (editable) put("editable", true)
     }
 
     fun matchesFilter(filter: String): Boolean =
@@ -122,6 +124,7 @@ internal fun parseUiHierarchy(xml: String, maxNodes: Int = 1_000): UiHierarchy {
             focused = attrs["focused"] == "true",
             selected = attrs["selected"] == "true",
             password = attrs["password"] == "true",
+            editable = attrs["editable"] == "true",
         )
     }
     return UiHierarchy(rotation, nodes, total, xmlComplete = xml.contains("</hierarchy>"))

@@ -150,6 +150,31 @@ class DeviceProfileTest {
         assertTrue(unmet.fix.contains("Start Shizuku-Next"))
     }
 
+    @Test fun `virtual display requirement reports the probe failure and fix`() {
+        val unmet = requirementProblem(
+            profile().copy(virtualDisplay = false, virtualDisplayError = "display service refused"),
+            ToolRequirement(privilege = true, shizuku = true, virtualDisplay = true),
+        )
+        assertNotNull(unmet)
+        assertEquals("virtualDisplay", unmet!!.requirement)
+        assertEquals("display service refused", unmet.reason)
+        assertTrue(unmet.fix.contains("Shizuku"))
+        assertNull(
+            requirementProblem(
+                profile().copy(virtualDisplay = true),
+                ToolRequirement(privilege = true, shizuku = true, virtualDisplay = true),
+            ),
+        )
+    }
+
+    @Test fun `virtual display flag round trips through profile json`() {
+        val original = profile().copy(virtualDisplay = true, virtualDisplayError = null)
+        val parsed = DeviceProfile.parse(original.toJson().toString())
+        assertEquals(original, parsed)
+        val failed = profile().copy(virtualDisplay = false, virtualDisplayError = "binder died")
+        assertEquals(failed, DeviceProfile.parse(failed.toJson().toString()))
+    }
+
     @Test fun `profile json round trips`() {
         val original = profile(su = "/system/bin/su", backend = "/system/bin/su")
         val parsed = DeviceProfile.parse(original.toJson().toString())

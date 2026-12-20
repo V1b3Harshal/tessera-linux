@@ -41,8 +41,8 @@ android {
         // Deliberately 28: from 29 on, SELinux forbids exec() of files in the app's data dir,
         // which is where the rootfs lives. Same trade-off as Termux; blocks Play Store, not F-Droid.
         targetSdk = 28
-        versionCode = 32
-        versionName = "0.17.0"
+        versionCode = 33
+        versionName = "0.17.1"
 
         // The nightly androidTest job drives the real app through androidx.test.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

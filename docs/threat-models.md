@@ -139,6 +139,27 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
 - Root command construction must be audited: argv arrays, explicit PATH, no shell interpolation of
   user input, canonical paths, no symlink races.
 
+### Virtual displays (`VirtualDisplayHost`, `device.vdisplay`)
+
+- A virtual display lives in the Shizuku service process because the platform ties it to the binder
+  that created it. The app holds only the positive display id; display 0 is the user's own screen
+  and is refused in `Privilege.requireVirtualDisplay` and again in `VirtualDisplayHost.ownedLocked`.
+- Every binder entry point calls `requireApp()` (UID gate) and `requireServiceIdentity()`; an id the
+  service does not own is refused, not looked up.
+- Hidden APIs (`IDisplayManager`, `IInputManager`, `ServiceManager`, `UiAutomation`) are reached
+  through `HiddenApis.kt` with `setHiddenApiExemptions("L")` scoped to the service process; the
+  transaction codes are resolved from each platform's `Stub` class, not hardcoded.
+- Sizes, density, node caps, timeouts, text length, screenshot bytes and output paths are bounded at
+  the boundary. `launch` resolves the component through a strict pattern and runs `am start` with an
+  argv array; placement is verified against `dumpsys activity activities` before success is reported.
+- Input injection targets only the owned display (`injectLocked` sets the display id); text prefers
+  accessibility `ACTION_SET_TEXT` on an editable node and falls back to key events.
+- `closeAll()` releases every owned display on `destroy()`; `probe()` creates and releases a tiny
+  display so `device.profile` reports `virtualDisplay.supported` from a live answer.
+- Accepted residual risk: the service runs with the privileges Shizuku granted (root or adb shell);
+  a compromised app process can already ask `PrivilegedService.exec` for the same authority. The
+  virtual display surface adds no authority beyond what the bound app already holds.
+
 ## 8. Archives, rootfs, store, backups
 
 All are untrusted input that may be extracted as root.

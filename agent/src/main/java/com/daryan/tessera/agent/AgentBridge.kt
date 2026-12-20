@@ -149,6 +149,7 @@ class AgentBridge(
         registerDeviceTools(this)
         registerRecipeTools(this)
         registerDeviceUiTools(this)
+        registerVDisplayTools(this)
         registerMacroTools(this)
         registerCommsTools(this)
         registerAppTools(this)

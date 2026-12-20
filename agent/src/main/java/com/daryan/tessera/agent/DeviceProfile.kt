@@ -27,6 +27,11 @@ data class ToolRequirement(
     /** A `cmd` service must be listed by `cmd -l` on this phone. */
     val cmdService: String? = null,
     /**
+     * The live probe must have created and released a virtual display inside the privileged
+     * service process (`device.profile` reports the answer under `virtualDisplay`).
+     */
+    val virtualDisplay: Boolean = false,
+    /**
      * Satisfied when any listed branch is met, e.g. firewall control that works through
      * either `cmd connectivity` or the Shizuku connectivity binder. All branches are
      * evaluated against the same [DeviceProfile].
@@ -74,6 +79,10 @@ data class DeviceProfile(
     val packagesHash: String = "",
     val packageCount: Int = 0,
     val defaultHandlers: Map<String, String> = emptyMap(),
+    /** Whether the privileged service could create and release a virtual display. */
+    val virtualDisplay: Boolean = false,
+    /** Why [virtualDisplay] is false, when the probe ran and failed. */
+    val virtualDisplayError: String? = null,
 ) {
     val privileged: Boolean get() = backend != null
     val root: Boolean get() = su != null || shizuku == "root"
@@ -107,6 +116,12 @@ data class DeviceProfile(
         .put("shellPermissions", JSONArray(shellPermissions))
         .put("packages", JSONObject().put("count", packageCount).put("hash", packagesHash))
         .put("defaultHandlers", JSONObject().also { out -> defaultHandlers.forEach { (k, v) -> out.put(k, v) } })
+        .put(
+            "virtualDisplay",
+            JSONObject()
+                .put("supported", virtualDisplay)
+                .put("error", virtualDisplayError ?: JSONObject.NULL),
+        )
 
     companion object {
         const val SCHEMA = 1
@@ -118,6 +133,7 @@ data class DeviceProfile(
             val privilege = json.optJSONObject("privilege") ?: JSONObject()
             val packages = json.optJSONObject("packages") ?: JSONObject()
             val handlers = json.optJSONObject("defaultHandlers") ?: JSONObject()
+            val virtualDisplay = json.optJSONObject("virtualDisplay") ?: JSONObject()
             return DeviceProfile(
                 generatedAt = json.optLong("generatedAt", 0),
                 cacheKey = json.optString("cacheKey"),
@@ -137,6 +153,9 @@ data class DeviceProfile(
                 packagesHash = packages.optString("hash"),
                 packageCount = packages.optInt("count", 0),
                 defaultHandlers = handlers.keys().asSequence().associateWith { handlers.optString(it) },
+                virtualDisplay = virtualDisplay.optBoolean("supported", false),
+                virtualDisplayError = virtualDisplay.optString("error")
+                    .takeIf { it.isNotBlank() && it != "null" },
             )
         }
 
@@ -210,6 +229,15 @@ fun requirementProblem(profile: DeviceProfile, requirement: ToolRequirement): Un
             "cmdService",
             "cmd $service is not available on this phone",
             "No fix; this Android build does not expose that cmd service",
+        )
+    }
+    if (requirement.virtualDisplay && !profile.virtualDisplay) {
+        val why = profile.virtualDisplayError?.takeIf { it.isNotBlank() }
+            ?: "this phone did not create and release a virtual display through the privileged service"
+        return Unmet(
+            "virtualDisplay",
+            why,
+            "Keep Shizuku running with permission (root or adb shell) and refresh device.profile; virtual displays need IDisplayManager access from the service process",
         )
     }
     if (requirement.anyOf.isNotEmpty()) {

@@ -37,6 +37,69 @@ internal fun uidFromPackageList(text: String, packageName: String = PRIVILEGED_A
  */
 class PrivilegedService : IPrivilegedService.Stub() {
     private val expectedUid = AtomicInteger(UID_UNINITIALIZED)
+    private val vdisplay = VirtualDisplayHost()
+
+    override fun vdisplayProbe(): Bundle {
+        requireApp()
+        return vdisplay.probe()
+    }
+
+    override fun vdisplayCreate(width: Int, height: Int, density: Int): Bundle {
+        requireApp()
+        return vdisplay.create(width, height, density)
+    }
+
+    override fun vdisplayLaunch(displayId: Int, component: String): Bundle {
+        requireApp()
+        return vdisplay.launch(displayId, component)
+    }
+
+    override fun vdisplayTree(displayId: Int, maxNodes: Int, timeoutMs: Int): Bundle {
+        requireApp()
+        return vdisplay.tree(displayId, maxNodes, timeoutMs)
+    }
+
+    override fun vdisplayTap(displayId: Int, x: Int, y: Int): Bundle {
+        requireApp()
+        return vdisplay.tap(displayId, x, y)
+    }
+
+    override fun vdisplaySwipe(
+        displayId: Int,
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Int,
+    ): Bundle {
+        requireApp()
+        return vdisplay.swipe(displayId, x1, y1, x2, y2, durationMs)
+    }
+
+    override fun vdisplayText(displayId: Int, value: String): Bundle {
+        requireApp()
+        return vdisplay.text(displayId, value)
+    }
+
+    override fun vdisplayKey(displayId: Int, keyCode: Int): Bundle {
+        requireApp()
+        return vdisplay.key(displayId, keyCode)
+    }
+
+    override fun vdisplayScreenshot(displayId: Int, maxDim: Int): Bundle {
+        requireApp()
+        return vdisplay.screenshot(displayId, maxDim)
+    }
+
+    override fun vdisplayRelease(displayId: Int): Bundle {
+        requireApp()
+        return vdisplay.release(displayId)
+    }
+
+    override fun vdisplayList(): Bundle {
+        requireApp()
+        return vdisplay.list()
+    }
 
     override fun exec(argv: Array<out String>): Bundle {
         requireApp()
@@ -236,43 +299,6 @@ class PrivilegedService : IPrivilegedService.Stub() {
 
     // ---- Shared helpers --------------------------------------------------------------------
 
-    private fun serviceBinder(name: String): IBinder? = runCatching {
-        Class.forName("android.os.ServiceManager")
-            .getMethod("getService", String::class.java)
-            .invoke(null, name) as? IBinder
-    }.getOrNull()
-
-    /**
-     * Makes the hidden interfaces above reachable in this process.
-     *
-     * `setHiddenApiExemptions` is itself hidden, so it is reached through the reflective handles
-     * of `Class` rather than a direct call: the runtime only refuses lookups made on the class
-     * it can see, and this process never asks it for one of those.
-     */
-    private fun exemptHiddenApis() {
-        runCatching {
-            val forName = Class::class.java.getDeclaredMethod("forName", String::class.java)
-            val getDeclaredMethod = Class::class.java.getDeclaredMethod(
-                "getDeclaredMethod",
-                String::class.java,
-                emptyArray<Class<*>>()::class.java,
-            )
-            val runtimeClass = forName.invoke(null, "dalvik.system.VMRuntime") as Class<*>
-            val getRuntime = getDeclaredMethod.invoke(
-                runtimeClass,
-                "getRuntime",
-                arrayOf<Class<*>>(),
-            ) as java.lang.reflect.Method
-            val setExemptions = getDeclaredMethod.invoke(
-                runtimeClass,
-                "setHiddenApiExemptions",
-                arrayOf(emptyArray<String>()::class.java),
-            ) as java.lang.reflect.Method
-            val runtime = getRuntime.invoke(null)
-            setExemptions.invoke(runtime, arrayOf("L"))
-        }
-    }
-
     private fun user(): String = when (Process.myUid()) {
         0 -> "root"
         1000 -> "system"
@@ -360,6 +386,7 @@ class PrivilegedService : IPrivilegedService.Stub() {
 
     override fun destroy() {
         requireApp()
+        runCatching { vdisplay.closeAll() }
         exitProcess(0)
     }
 

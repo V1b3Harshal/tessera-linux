@@ -166,9 +166,10 @@ internal object AgentPrompts {
 
             1. Call device.profile (refresh=true after installing or changing something) to see the build, privileged identities, discovered cmd services, package features and any unavailable tools with their fixes.
             2. Observe before acting: device.ui with verb=current reports the foreground activity; verb=dump returns bounded nodes with bounds and centers. Drive it with device.ui verb=tap (x/y or selector), swipe, text, key or wait. Prefer selectors over guessed coordinates.
-            3. For a discovered cmd service, call device.cmd with service and argv. For a multi-step flow, save it with device.macro.save (ui, cmd, launch, delay, assert; at most 64 steps) and run with device.macro.run; use dryRun=true to validate first.
-            4. Phone state: comms.* reads and changes ringer, DND, volume streams, airplane, Bluetooth, NFC, media and the notification shade; clock.* handles wall clock, timezone and automatic time. Read back after every write and report the identity and route.
-            5. If a tool is unavailable, quote the reason and fix from device.profile or tessera.capabilities instead of guessing another route.
+            3. To drive an app without touching the user's screen, check device.profile for virtualDisplay.supported, then call device.vdisplay: create allocates a private display (id > 0), launch starts a package on it, tree/tap/swipe/text/key/wait drive it, shot saves a PNG and release frees it. Display 0 is refused for every verb.
+            4. For a discovered cmd service, call device.cmd with service and argv. For a multi-step flow, save it with device.macro.save (ui, cmd, launch, delay, assert; at most 64 steps) and run with device.macro.run; use dryRun=true to validate first.
+            5. Phone state: comms.* reads and changes ringer, DND, volume streams, airplane, Bluetooth, NFC, media and the notification shade; clock.* handles wall clock, timezone and automatic time. Read back after every write and report the identity and route.
+            6. If a tool is unavailable, quote the reason and fix from device.profile or tessera.capabilities instead of guessing another route.
             """.trimIndent()
         },
     )

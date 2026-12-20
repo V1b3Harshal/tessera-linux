@@ -18,9 +18,10 @@ import java.security.MessageDigest
  * Probes the phone for [DeviceProfile] and keeps the latest answer. The probe runs through
  * [Privilege] when a backend exists and records only what the phone answered: build identity,
  * the privileged identity, `cmd -l`, `pm list features`, the shell package's granted
- * permissions, a package-set hash and the default handlers for dialer, SMS, clock and settings.
- * A probe without a privileged backend still succeeds, with those lists empty — the profile then
- * says plainly which tools are unavailable and why.
+ * permissions, a package-set hash, the default handlers for dialer, SMS, clock and settings,
+ * and a live create/release probe for virtual-display support. A probe without a privileged
+ * backend still succeeds, with those lists empty — the profile then says plainly which tools
+ * are unavailable and why.
  *
  * The cache key is build fingerprint + SDK + su path + Shizuku state, so a Shizuku start, stop or
  * permission grant invalidates the cache on the next check without polling the phone.
@@ -146,6 +147,13 @@ class DeviceProfileStore(private val bridge: AgentBridge) {
         } else {
             emptyMap()
         }
+        // Live check, not a vendor list: the privileged service creates and releases a tiny
+        // virtual display so `device.vdisplay` is listed only where the platform allows it.
+        val vdisplay = if (backend != null) {
+            Privilege.vdisplayProbe(context)
+        } else {
+            Privilege.BinderOutcome(null, "no privileged backend")
+        }
 
         val profile = DeviceProfile(
             generatedAt = System.currentTimeMillis(),
@@ -166,6 +174,8 @@ class DeviceProfileStore(private val bridge: AgentBridge) {
             packagesHash = sha256Short(packages.joinToString("\n")),
             packageCount = packages.size,
             defaultHandlers = handlers,
+            virtualDisplay = vdisplay.value == true,
+            virtualDisplayError = if (vdisplay.value == true) null else vdisplay.error,
         )
         current = profile
         save(profile)
