@@ -121,6 +121,7 @@ fun SettingsScreen(
     agentAllAllowed: Boolean,
     onAgentAllowAll: (Boolean) -> Unit,
     onOpenAgentPermissions: () -> Unit,
+    onOpenAssistants: () -> Unit,
     onClose: () -> Unit,
 ) {
     val back = rememberBackSwipe(onBack = onClose)
@@ -280,6 +281,11 @@ fun SettingsScreen(
             }
 
             Group("Tessera") {
+                Row(
+                    LauncherIcons.Spark, "Assistants & voice",
+                    "Agent profiles, default assistant, trigger routes, speech engines and live behaviour",
+                    onClick = onOpenAssistants,
+                )
                 Row(
                     LauncherIcons.Spark, "Agent permissions",
                     if (agentAllAllowed) "Allow all is on: every destructive tool runs without asking. Tap to change individual tools"

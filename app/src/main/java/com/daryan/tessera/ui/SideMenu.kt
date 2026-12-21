@@ -54,6 +54,8 @@ data class MenuStatus(
 class MenuActions(
     val terminal: () -> Unit,
     val rootShell: () -> Unit,
+    /** Opens the assistant conversation (the button/gesture path goes through ACTION_ASSIST). */
+    val assistant: () -> Unit,
     /** Turns MCP on or off; destructive tools still ask unless the user allowed them. */
     val mcp: (Boolean) -> Unit,
     /** Installs, starts or allows Shizuku, whichever is next. */
@@ -92,6 +94,7 @@ fun SideMenu(status: MenuStatus, actions: MenuActions) {
 
             Divider()
             Heading("Open")
+            Item("Assistant", "Ask an assistant agent in Linux", LauncherIcons.Spark, onClick = actions.assistant)
             Item("Terminal", "A Linux command line", LauncherIcons.Terminal, enabled = status.blocker == null, onClick = actions.terminal)
             Item("Root shell", "For apt and changes to the system", LauncherIcons.Shield, enabled = status.blocker == null, onClick = actions.rootShell)
 

@@ -4,6 +4,7 @@
 package com.daryan.tessera.agent
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -183,6 +184,8 @@ internal class AgentVoice(private val context: Context) {
     @Volatile
     private var engine: TextToSpeech? = null
     @Volatile
+    private var boundEngine: String? = null
+    @Volatile
     private var activeUtterance: String? = null
     @Volatile
     private var activeRecognizer: SpeechRecognizer? = null
@@ -213,31 +216,47 @@ internal class AgentVoice(private val context: Context) {
         }
     }
 
-    private suspend fun ensureEngine(): TextToSpeech {
-        engine?.let { return it }
+    private suspend fun ensureEngine(requested: String?): TextToSpeech {
+        val want = requested?.trim()?.takeIf { it.isNotEmpty() }
+        engine?.let { existing ->
+            if (want == boundEngine) return existing
+            // The configured engine changed: drop the old binding before opening the new one.
+            withContext(Dispatchers.Main) { runCatching { existing.shutdown() } }
+            if (engine === existing) {
+                engine = null
+                boundEngine = null
+            }
+        }
         val ready = CompletableDeferred<Int>()
         val created = withContext(Dispatchers.Main) {
-            TextToSpeech(context.applicationContext) { status -> ready.complete(status) }
+            val listener = TextToSpeech.OnInitListener { status -> ready.complete(status) }
+            if (want == null) {
+                TextToSpeech(context.applicationContext, listener)
+            } else {
+                TextToSpeech(context.applicationContext, listener, want)
+            }
         }
         val status = withTimeoutOrNull(10_000) { ready.await() }
         if (status != TextToSpeech.SUCCESS) {
             withContext(NonCancellable + Dispatchers.Main) { runCatching { created.shutdown() } }
+            val which = want?.let { " for engine $it" }.orEmpty()
             if (status == null) {
                 throw IllegalStateException(
-                    "TextToSpeech engine did not start within 10s; check Settings > Accessibility > Text-to-speech output",
+                    "TextToSpeech engine$which did not start within 10s; check Settings > Accessibility > Text-to-speech output",
                 )
             }
             throw IllegalStateException(
-                "TextToSpeech engine failed to start (status $status); check Settings > Accessibility > Text-to-speech output",
+                "TextToSpeech engine$which failed to start (status $status); check Settings > Accessibility > Text-to-speech output",
             )
         }
         withContext(Dispatchers.Main) { created.setOnUtteranceProgressListener(progress) }
+        boundEngine = want
         engine = created
         return created
     }
 
-    suspend fun speak(request: VoiceSpeakRequest): JSONObject = speakLock.withLock {
-        val tts = ensureEngine()
+    suspend fun speak(request: VoiceSpeakRequest, ttsEngine: String? = null): JSONObject = speakLock.withLock {
+        val tts = ensureEngine(ttsEngine)
         val locale = request.language?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
         val languageResult = withContext(Dispatchers.Main) { tts.setLanguage(locale) }
         ttsLanguageProblem(languageResult)?.let { problem ->
@@ -298,7 +317,24 @@ internal class AgentVoice(private val context: Context) {
         }
     }
 
-    suspend fun listen(request: VoiceListenRequest): JSONObject = listenLock.withLock {
+    /** Resolves a configured recognition service package or component to its service component. */
+    private fun recognitionComponent(service: String?): ComponentName? {
+        val wanted = service?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val resolved = context.packageManager
+            .queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
+            .mapNotNull { it.serviceInfo }
+            .firstOrNull { info ->
+                info.packageName == wanted ||
+                    info.name == wanted ||
+                    ComponentName(info.packageName, info.name).flattenToShortString() == wanted ||
+                    ComponentName(info.packageName, info.name).flattenToString() == wanted
+            } ?: throw IllegalStateException(
+                "Speech recognition service $wanted is not installed; call voice.options to list installed services",
+            )
+        return ComponentName(resolved.packageName, resolved.name)
+    }
+
+    suspend fun listen(request: VoiceListenRequest, recognitionService: String? = null): JSONObject = listenLock.withLock {
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException(
                 "Microphone permission is not granted; enable Microphone for Tessera in Setup > Permissions",
@@ -310,10 +346,16 @@ internal class AgentVoice(private val context: Context) {
                     "RecognitionService and check voice.status",
             )
         }
+        val component = recognitionComponent(recognitionService)
         val outcome = CompletableDeferred<ListenOutcome>()
         val partials = CopyOnWriteArrayList<String>()
         val recognizer = withContext(Dispatchers.Main) {
-            SpeechRecognizer.createSpeechRecognizer(context).also { rec ->
+            val created = if (component != null) {
+                SpeechRecognizer.createSpeechRecognizer(context, component)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
+            created.also { rec ->
                 rec.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) = Unit
                     override fun onBeginningOfSpeech() = Unit
@@ -459,6 +501,7 @@ internal class AgentVoice(private val context: Context) {
             activeRecognizer = null
             runCatching { engine?.shutdown() }
             engine = null
+            boundEngine = null
         }
     }
 }
@@ -523,5 +566,29 @@ internal fun registerVoiceTools(bridge: AgentBridge) {
         readOnly = true,
     ) { _, _ ->
         voice.status()
+    }
+
+    add(
+        "voice.options",
+        "voice",
+        "Voice options and assistant voice settings",
+        "Lists the text-to-speech engines and speech recognition services installed on this phone and returns the assistant's configured voice settings (engine, recognition service, language, rate, pitch, preferOffline, autoSpeak) with the effective values the assistant runtime uses. Use it before changing voice settings with assistant.settings.update.",
+        objectSchema(JSONObject()),
+        readOnly = true,
+    ) { _, _ ->
+        val status = voice.status()
+        val configured = bridge.assistantStore.snapshot().settings.voice
+        val configuredJson = voiceJson(configured)
+        val effective = JSONObject()
+            .put("ttsEngine", configured.ttsEngine ?: status.opt("defaultTtsEngine") ?: JSONObject.NULL)
+            .put("recognitionService", configured.recognitionService ?: status.opt("recognitionService") ?: JSONObject.NULL)
+            .put("language", configured.language ?: Locale.getDefault().toLanguageTag())
+            .put("rate", configured.rate)
+            .put("pitch", configured.pitch)
+            .put("preferOffline", configured.preferOffline)
+            .put("autoSpeak", configured.autoSpeak)
+        status
+            .put("configured", configuredJson)
+            .put("effective", effective)
     }
 }

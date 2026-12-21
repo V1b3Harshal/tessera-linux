@@ -26,6 +26,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Not again when the activity is recreated with the intent that already started the app.
         if (savedInstanceState == null) {
+            if (openAssistant(intent)) {
+                finish()
+                return
+            }
             handleLaunch(intent)
             requestStorageAccess()
         }
@@ -51,7 +55,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (openAssistant(intent)) {
+            finish()
+            return
+        }
         handleLaunch(intent)
+    }
+
+    /**
+     * Android's assistant button or gesture arrives here because MainActivity holds the
+     * ACTION_ASSIST filter. Hand it to [AssistantActivity] in its own task and step out of the
+     * way, so closing the assistant returns to whatever app was underneath.
+     */
+    private fun openAssistant(intent: Intent?): Boolean {
+        if (intent?.action != Intent.ACTION_ASSIST) return false
+        startActivity(AssistantActivity.intent(this, AssistantActivity.TRIGGER_ASSIST_BUTTON))
+        return true
     }
 
     /**

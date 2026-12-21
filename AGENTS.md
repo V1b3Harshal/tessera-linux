@@ -29,12 +29,24 @@ Modules, in dependency order (`:app` depends on all of them):
   `CompanionCatalog`, `ShizukuNext`, `ShellApp` and `DisplayViewer` read it.
 - `agent/` — MCP server tools (`AgentTools.kt`, companion tools in
   `AgentCompanionTools.kt`, phone content tools in `AgentPhoneTools.kt`, assistant handoff tools in
-  `AgentAssistantTools.kt`, voice tools in `AgentVoiceTools.kt`, notification automation rules and
+  `AgentAssistantTools.kt`, voice tools in `AgentVoiceTools.kt`, assistant control tools in
+  `AgentAssistantControlTools.kt`, notification automation rules and
   the listener in `AgentAutomationTools.kt`, optional guest browser tools in `AgentBrowserTools.kt`
   backed by `BrowserServer.kt`), setup tools
   (`AgentSetupTools.kt`: `tessera.doctor`, `tessera.repair`, `tessera.capabilities`),
   health checks and guest repair scripts (`AgentDoctor.kt`), prompts (`AgentPrompts.kt`),
+  the assistant host (`AssistantStore.kt`, `AssistantRuntime.kt`, `AssistantDaemon.kt`),
   JSON-RPC/socket bridge (`AgentBridge.kt`); talks to the rest through `ContainerHost`.
+- Assistant host: Tessera can be the phone's assistant UI without bundling an AI or hardcoding a
+  harness/model. An agent profile is an argv command that runs in the Linux guest. The app owns
+  `assistant.json` (agents, default, voice, live, trigger routes, audit) in the agent private dir;
+  the `assistant.*` MCP tools and the app's Assistants & voice screen edit the same revisioned
+  store (harness writes are approval-gated, both are audited with an actor). `assistant-daemon.py`
+  copied into `/run/tessera` owns guest process execution, timeouts, output caps and adapter
+  discovery over `/run/tessera/assistant.sock`. `AssistantActivity` (not exported, own task) is
+  opened from `ACTION_ASSIST`, the launcher menu's Assistant row, or Settings → Assistants & voice,
+  and uses text input plus the phone's STT/TTS engines. Wake words are stored per profile but wake
+  detection is deferred.
 - Agent setup flow: `AgentDoctor.kt` runs app-side checks (bridge files, socket and revision,
   voice TTS/recognition/microphone, Notification access, Display over other apps, displays,
   phantom-process killer) plus one guest script (`GUEST_DOCTOR`) for `/run/tessera`, xdotool,
@@ -51,7 +63,9 @@ Modules, in dependency order (`:app` depends on all of them):
   MCP `notifications/tools/list_changed` when it moves, so running harnesses reload tools
   without a manual update; new sessions pick up instructions. Setup's Permissions card includes
   Microphone, Notification access, Display over other apps, storage and Bluetooth. `MainActivity`
-  also handles `ACTION_ASSIST` so Android's `ROLE_ASSISTANT` picker lists Tessera, and Setup's
+  also handles `ACTION_ASSIST` so Android's `ROLE_ASSISTANT` picker lists Tessera, and forwards
+  incoming `ACTION_ASSIST` intents to `AssistantActivity` (its own task, so back returns to the
+  app underneath). Setup's
   Digital assistant row opens the system picker (`ACTION_VOICE_INPUT_SETTINGS`, falling back to
   `ACTION_MANAGE_DEFAULT_APPS_SETTINGS`) because Android 11+ rejects direct role requests.
 - `app/src/main/java/com/daryan/tessera/` — the launcher itself: `ui/` (the shared
@@ -60,6 +74,8 @@ Modules, in dependency order (`:app` depends on all of them):
   implements `ContainerHost`), `files/GuestFiles.kt` (one-shot guest shells for file
   and display tools).
 - `app/src/main/assets/agent/` — `tessera-mcp` shim,
+  `assistant-daemon.py` (guest assistant runner and adapter discovery, copied into
+  `/run/tessera` by `copyShim()`),
   `camoufox-mcp-server.mjs` and `browser-bridge.mjs` (the optional headless Chromium helper;
   both installed into the guest's `/run/tessera` by repair/`copyShim()`).
 - `app/src/main/assets/chroot/enter.sh` — chroot setup (binds, X socket, DNS).

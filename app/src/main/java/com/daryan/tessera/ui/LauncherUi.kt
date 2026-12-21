@@ -55,6 +55,9 @@ internal class LauncherUi {
     /** Settings, Agent permissions: Allow, Ask or Deny for each destructive tool, or all at once. */
     var showAgentPermissions: Boolean by mutableStateOf(false)
 
+    /** Settings, Assistants & voice: the human face of the shared assistant store. */
+    var showAssistantSettings: Boolean by mutableStateOf(false)
+
     /** Customizing the home screen: dragging icons, its settings, and one app's icon color. */
     var editingHome: Boolean by mutableStateOf(false)
     var homeSettings: Boolean by mutableStateOf(false)

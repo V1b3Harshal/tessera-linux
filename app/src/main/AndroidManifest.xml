@@ -117,6 +117,19 @@
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
 
+        <!-- The human assistant screen: conversation with a guest agent plus the shared store's
+             agents/voice/triggers. Own task (empty affinity) so back returns to the app underneath;
+             started from ACTION_ASSIST, the launcher menu, or Settings. -->
+        <activity
+            android:name=".AssistantActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.Tessera"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
+
 
 
         <!-- A GUI app's window: Termux:X11's tagged window plus our controls. Same document

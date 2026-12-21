@@ -442,6 +442,26 @@ object LauncherIcons {
         moveTo(12f, 9f); lineTo(12.01f, 9f)
         moveTo(12f, 12f); lineTo(12f, 16f)
     }
+    val Mic = outline("Mic") {
+        roundRect(9f, 2.5f, 15f, 14f, 3f)
+        moveTo(5.5f, 11f)
+        curveTo(5.5f, 14.6f, 8.4f, 17.5f, 12f, 17.5f)
+        curveTo(15.6f, 17.5f, 18.5f, 14.6f, 18.5f, 11f)
+        moveTo(12f, 17.5f); lineTo(12f, 21.5f)
+        moveTo(9f, 21.5f); lineTo(15f, 21.5f)
+    }
+    val Send = outline("Send") {
+        moveTo(3f, 20f); lineTo(21f, 12f); lineTo(3f, 4f)
+        lineTo(3f, 10f); lineTo(15f, 12f); lineTo(3f, 14f); close()
+    }
+    val Speaker = outline("Speaker") {
+        moveTo(4f, 9f); lineTo(8f, 9f); lineTo(13f, 5f)
+        lineTo(13f, 19f); lineTo(8f, 15f); lineTo(4f, 15f); close()
+        moveTo(16f, 9f)
+        curveTo(17f, 10.6f, 17f, 13.4f, 16f, 15f)
+        moveTo(18.5f, 6.5f)
+        curveTo(20.5f, 9.8f, 20.5f, 14.2f, 18.5f, 17.5f)
+    }
 
     private fun PathBuilder.roundRect(l: Float, t: Float, r: Float, b: Float, rad: Float) {
         moveTo(l + rad, t); lineTo(r - rad, t)

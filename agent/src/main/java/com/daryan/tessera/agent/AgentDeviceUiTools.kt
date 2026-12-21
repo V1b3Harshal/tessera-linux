@@ -98,7 +98,9 @@ internal fun selectorFrom(args: JSONObject): UiSelector = UiSelector(
     text = selectorField(args, "text", 200),
     desc = selectorField(args, "desc", 200),
     resourceId = selectorField(args, "id", 240),
-    packageName = args.optionalString("package")?.let(::requirePackageName),
+    packageName = args.optionalString("package")?.let(::requirePackageName)?.also {
+        requireNotSelfUiPackage(it)
+    },
     clickable = if (args.has("clickable")) args.optBoolean("clickable") else null,
     ref = if (args.has("ref")) args.optInt("ref").also {
         if (it !in 1..100_000) throw IllegalArgumentException("ref must be 1 to 100000")
@@ -222,7 +224,29 @@ private fun requiredInt(args: JSONObject, key: String): Int {
 
 /** Runs validated [UiRequest]s through the phone's privileged shell and reports the identity used. */
 internal class UiController(private val shell: PrivilegedShell, private val context: android.content.Context) {
-    suspend fun run(request: UiRequest): JSONObject = when (request) {
+    private fun selfPackage(): String = context.packageName.ifBlank { SELF_UI_PACKAGE }
+
+    private suspend fun focusedWindow(): TopActivity? {
+        val out = shell.exec(
+            "dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' | head -n 2",
+        ).out
+        return parseTopActivity(out)
+    }
+
+    /** Refuses to act while a Tessera window or activity is in front. */
+    suspend fun ensureNotSelfWindow() {
+        val self = selfPackage()
+        val top = runCatching { current() }.getOrNull()
+        if (top != null && isSelfUiPackage(top.packageName, self)) throw IllegalStateException(SELF_UI_REFUSAL)
+        val focus = runCatching { focusedWindow() }.getOrNull()
+        if (focus != null && isSelfUiPackage(focus.packageName, self)) throw IllegalStateException(SELF_UI_REFUSAL)
+    }
+
+    suspend fun run(request: UiRequest): JSONObject {
+        if (uiRequestTargetsSelf(request, selfPackage())) throw IllegalArgumentException(SELF_UI_REFUSAL)
+        // `current` is a read-only lookup of what is in front; every other verb must leave Tessera alone.
+        if (request !is UiRequest.Current) ensureNotSelfWindow()
+        return when (request) {
         is UiRequest.Dump -> dumpResult(request)
         is UiRequest.Current -> currentResult()
         is UiRequest.Tap -> tapResult(request)
@@ -243,6 +267,7 @@ internal class UiController(private val shell: PrivilegedShell, private val cont
         is UiRequest.Find -> findResult(request)
         is UiRequest.Collect -> collectResult(request)
         is UiRequest.Shot -> shotResult(request)
+        }
     }
 
     private fun command(route: String): JSONObject = JSONObject().put("route", route).put("identity", shell.identity)
@@ -280,7 +305,9 @@ internal class UiController(private val shell: PrivilegedShell, private val cont
             text
         }
         if (xml.isBlank()) throw IllegalStateException("uiautomator produced no hierarchy")
-        return parseUiHierarchy(xml, maxNodes).also { UiSnapshots.put(snapshotKey(), it) }
+        val parsed = parseUiHierarchy(xml, maxNodes)
+        if (hierarchyTouchesSelf(parsed, selfPackage())) throw IllegalStateException(SELF_UI_REFUSAL)
+        return parsed.also { UiSnapshots.put(snapshotKey(), it) }
     }
 
     /** The hierarchy to resolve a selector against: the cached one for a ref, a fresh one otherwise. */
@@ -737,7 +764,7 @@ internal fun registerDeviceUiTools(bridge: AgentBridge) {
             "`current` reports the top resumed activity; `tap` and `long_press` hit x/y or the node matching selector fields (ref, text, desc, id, package, clickable; clickable nodes win) and refuse a covered target; " +
             "`swipe` drags between coordinates, `scroll` drags up/down/left/right inside the screen or a container selector, `text` types into the focused field, `key` sends a keycode, `press` hits back/home/recents/notifications/quick_settings; " +
             "`wait` polls a selector, `wait_for` waits for a selector, `gone` text, `app` in front or `settled`; `find` scrolls until a selector appears, `collect` scrolls and gathers visible text; " +
-            "`shot` saves a PNG screenshot under shared storage. Actions report `verification.changed` and say NOTHING CHANGED when the screen did not move. Reads run unsigned; tap, long_press, swipe, scroll, text, key and press ask first.",
+            "`shot` saves a PNG screenshot under shared storage. Refuses Tessera's own package and windows (leave Tessera or target another app). Actions report `verification.changed` and say NOTHING CHANGED when the screen did not move. Reads run unsigned; tap, long_press, swipe, scroll, text, key and press ask first.",
         objectSchema(
             JSONObject()
                 .put("verb", stringProperty("The UI verb.", UI_VERBS))

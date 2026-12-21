@@ -90,6 +90,12 @@ class AgentBridge(
     /** Agent questions and confirmations waiting on the user, shown by AssistantPromptActivity. */
     val assistantPrompts = AssistantPrompts(context)
 
+    /** Shared assistant profiles, settings and trigger routes; edited by the UI and MCP tools. */
+    val assistantStore = AssistantStore(File(dir, "assistant.json"))
+
+    /** The assistant runtime the app's assistant screen uses: store, guest daemon and voice. */
+    val assistant: AssistantRuntime by lazy { AssistantRuntime(this) }
+
     /** point_out marks drawn over the live screen without blocking touches. */
     internal val assistantOverlay = AssistantOverlay(context)
 
@@ -204,6 +210,7 @@ class AgentBridge(
         registerAppTools(this)
         registerPhoneTools(this)
         registerAssistantTools(this)
+        registerAssistantControlTools(this)
         registerVoiceTools(this)
         registerAutomationTools(this)
         registerBrowserTools(this)
@@ -441,7 +448,7 @@ class AgentBridge(
         }.onFailure { Log.w(TAG, "couldn't record changelog", it) }
     }
 
-    private fun copyShim() {
+    internal fun copyShim() {
         runCatching {
             guestDir.mkdirs()
             val target = File(guestDir, SHIM)
@@ -451,6 +458,14 @@ class AgentBridge(
             }
             target.setExecutable(true, false)
             target.setReadable(true, false)
+            // The guest assistant daemon: runs configured agent commands over /run/tessera/assistant.sock.
+            runCatching {
+                val daemon = File(guestDir, "assistant-daemon.py")
+                val bytes = context.assets.open("agent/assistant-daemon.py").use { it.readBytes() }
+                if (!daemon.exists() || !daemon.readBytes().contentEquals(bytes)) daemon.writeBytes(bytes)
+                daemon.setExecutable(true, false)
+                daemon.setReadable(true, false)
+            }
             // The guest repair copies this over the harness's wrapper; /run/tessera is the
             // one folder both sides see.
             runCatching {

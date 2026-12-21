@@ -495,4 +495,45 @@ class AgentUiMacroCommsTest {
         assertEquals(listOf("tag=MediaSessionRecord{id=1}", "tag=MediaSessionRecord{id=2}"), parseMediaSessions(sample))
         assertEquals(listOf("tag=x"), parseMediaSessions("tag=x\n"))
     }
+
+    @Test fun `device ui refuses Tessera's own package in selectors and wait_for app`() {
+        assertTrue(isSelfUiPackage(SELF_UI_PACKAGE))
+        assertFalse(isSelfUiPackage("com.android.settings"))
+        val selfSelectorVerbs = listOf("tap", "long_press", "scroll", "wait", "wait_for", "find")
+        for (verb in selfSelectorVerbs) {
+            assertThrows(verb, IllegalArgumentException::class.java) {
+                parseUiRequest(JSONObject().put("verb", verb).put("package", SELF_UI_PACKAGE))
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "wait_for").put("app", SELF_UI_PACKAGE))
+        }
+        val other = parseUiRequest(
+            JSONObject().put("verb", "tap").put("package", "com.android.settings").put("text", "Wi-Fi"),
+        ) as UiRequest.Tap
+        assertEquals("com.android.settings", other.selector.packageName)
+    }
+
+    @Test fun `device ui guards Tessera windows in requests and hierarchies`() {
+        val selfTap = UiRequest.Tap(UiSelector(packageName = SELF_UI_PACKAGE), null, null)
+        assertTrue(uiRequestTargetsSelf(selfTap))
+        assertTrue(uiRequestTargetsSelf(UiRequest.WaitFor(UiSelector(text = "x"), null, SELF_UI_PACKAGE, false, 1_000, 300, 500)))
+        assertFalse(uiRequestTargetsSelf(UiRequest.Tap(UiSelector(text = "x"), null, null)))
+        assertFalse(uiRequestTargetsSelf(UiRequest.Current()))
+        val selfHierarchy = parseUiHierarchy(
+            """<hierarchy rotation="0"><node text="Hi" package="$SELF_UI_PACKAGE" clickable="true" bounds="[0,0][10,10]" /></hierarchy>""",
+        )
+        assertTrue(hierarchyTouchesSelf(selfHierarchy))
+        val otherHierarchy = parseUiHierarchy(
+            """<hierarchy rotation="0"><node text="Hi" package="com.android.settings" clickable="true" bounds="[0,0][10,10]" /></hierarchy>""",
+        )
+        assertFalse(hierarchyTouchesSelf(otherHierarchy))
+    }
+
+    @Test fun `macro ui steps also refuse Tessera's own package at save time`() {
+        val raw = JSONArray().put(
+            JSONObject().put("do", "ui").put("verb", "tap").put("package", SELF_UI_PACKAGE).put("text", "OK"),
+        )
+        assertThrows(IllegalArgumentException::class.java) { parseMacroSteps(raw) }
+    }
 }

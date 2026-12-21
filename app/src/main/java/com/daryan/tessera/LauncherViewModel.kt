@@ -349,6 +349,9 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
 
     private val agentFacade by lazy { AgentFacade(container.agent) }
 
+    /** The shared assistant store, guest daemon runner and voice settings, for the UI. */
+    val assistant get() = container.agent.assistant
+
     /** A destructive agent call waiting for the user's answer, or null. */
     val agentApproval: StateFlow<ApprovalRequest?> get() = agentFacade.approval
 

@@ -91,6 +91,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import com.daryan.tessera.core.BackendMode
 import com.daryan.tessera.LauncherViewModel
+import com.daryan.tessera.AssistantActivity
 import com.daryan.tessera.TerminalActivity
 import com.daryan.tessera.container.ConfigFile
 import com.daryan.tessera.core.PermissionManifest
@@ -518,6 +519,9 @@ fun LauncherApp(vm: LauncherViewModel = viewModel()) {
                 actions = MenuActions(
                     terminal = closing { launchById("bash") },
                     rootShell = closing { launchById("root-shell") },
+                    assistant = closing {
+                        context.startActivity(AssistantActivity.intent(context, AssistantActivity.TRIGGER_SHORTCUT))
+                    },
                     mcp = setMcp,
                     shizuku = closing {
                         when (privilege?.shizuku) {

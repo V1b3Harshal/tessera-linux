@@ -384,6 +384,34 @@ internal fun directionField(args: JSONObject): String =
         if (it !in SCROLL_DIRECTIONS) throw IllegalArgumentException("direction must be one of $SCROLL_DIRECTIONS")
     }
 
+/** Tessera's own package; device.ui must never read or drive its windows. */
+internal const val SELF_UI_PACKAGE = "com.daryan.tessera"
+internal const val SELF_UI_REFUSAL =
+    "device.ui refuses to read or drive Tessera's own windows; leave Tessera or target another app"
+
+internal fun isSelfUiPackage(packageName: String, selfPackage: String = SELF_UI_PACKAGE): Boolean =
+    packageName.trim() == selfPackage
+
+internal fun requireNotSelfUiPackage(packageName: String, selfPackage: String = SELF_UI_PACKAGE) {
+    if (isSelfUiPackage(packageName, selfPackage)) throw IllegalArgumentException(SELF_UI_REFUSAL)
+}
+
+/** Pure pre-parse/runtime check for selectors or app filters that explicitly target Tessera. */
+internal fun uiRequestTargetsSelf(request: UiRequest, selfPackage: String = SELF_UI_PACKAGE): Boolean = when (request) {
+    is UiRequest.Tap -> request.selector.packageName?.let { isSelfUiPackage(it, selfPackage) } == true
+    is UiRequest.LongPress -> request.selector.packageName?.let { isSelfUiPackage(it, selfPackage) } == true
+    is UiRequest.Scroll -> request.container.packageName?.let { isSelfUiPackage(it, selfPackage) } == true
+    is UiRequest.Wait -> request.selector.packageName?.let { isSelfUiPackage(it, selfPackage) } == true
+    is UiRequest.WaitFor ->
+        request.selector.packageName?.let { isSelfUiPackage(it, selfPackage) } == true ||
+            request.app?.let { isSelfUiPackage(it, selfPackage) } == true
+    is UiRequest.Find -> request.selector.packageName?.let { isSelfUiPackage(it, selfPackage) } == true
+    else -> false
+}
+
+internal fun hierarchyTouchesSelf(hierarchy: UiHierarchy, selfPackage: String = SELF_UI_PACKAGE): Boolean =
+    hierarchy.nodes.any { isSelfUiPackage(it.packageName, selfPackage) }
+
 internal data class WaitForSpec(
     val selector: UiSelector,
     val gone: String?,
@@ -397,7 +425,7 @@ internal data class WaitForSpec(
 internal fun parseWaitForSpec(args: JSONObject, defaultTimeoutMs: Long = 10_000): WaitForSpec {
     val selector = selectorFrom(args)
     val gone = selectorField(args, "gone", 200)
-    val app = args.optionalString("app")?.let(::requirePackageName)
+    val app = args.optionalString("app")?.let(::requirePackageName)?.also { requireNotSelfUiPackage(it) }
     val settled = args.optBoolean("settled", false)
     if (selector.isEmpty && gone == null && app == null && !settled) {
         throw IllegalArgumentException("wait_for needs at least one condition: selector fields, gone, app or settled")

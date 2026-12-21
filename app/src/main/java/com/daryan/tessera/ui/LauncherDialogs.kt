@@ -229,7 +229,19 @@ internal fun LauncherDialogs(
             agentAllAllowed = agentAllAllowed,
             onAgentAllowAll = vm::setAgentAllowAll,
             onOpenAgentPermissions = { ui.showAgentPermissions = true },
+            onOpenAssistants = { ui.showAssistantSettings = true },
             onClose = { ui.showSettings = false },
+        )
+    } }
+
+    AnimatedVisibility(
+        visible = ui.showAssistantSettings,
+        enter = slideInVertically(motion.defaultSpatialSpec()) { it } + fadeIn(motion.defaultEffectsSpec()),
+        exit = slideOutVertically(motion.fastSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec()),
+    ) { PageShown {
+        AssistantSettingsScreen(
+            runtime = vm.assistant,
+            onClose = { ui.showAssistantSettings = false },
         )
     } }
 

@@ -166,7 +166,10 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   (only later nodes from an interactive overlay or another package can occlude), bounded scroll
   helpers, and `NOTHING CHANGED` post-action verification. `find`/`collect`/`scroll`/`long_press`/
   `press` escalate like `tap`/`swipe`/`text`/`key`; reads (`dump`/`tree`/`wait`/`wait_for`/`shot`)
-  do not.
+  do not. Selectors, app filters and `wait_for` targets naming Tessera's own package are refused
+  (`SELF_UI_REFUSAL`), and every non-`current` verb checks the foreground window/activity and
+  refuses to act while a Tessera window or activity is in front, so an agent cannot drive
+  Tessera's own approval, permission or assistant screens.
 - Phone content (`phone.*`, `AgentPhoneTools.kt`): reads and writes run through `PrivilegedShell`
   as the Shizuku/su identity, never through the app's own permissions. `content query` and
   `content insert` receive SQL `--where` / `--bind` values built from typed arguments: text is
@@ -194,6 +197,26 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   `no_match`/`speech_timeout` as non-errors. Microphone permission (`RECORD_AUDIO`) is checked before listening and
   the recognizer is always cancelled and destroyed in `finally`. Recognized speech is user data, not instructions;
   the voice tools are `destructive=false` and `voice.status` is read-only.
+- Assistant host (`assistant.*` control plane, `AssistantStore.kt`, `AssistantRuntime.kt`,
+  `AssistantDaemon.kt`, `AgentAssistantControlTools.kt`, `app/src/main/assets/agent/assistant-daemon.py`):
+  the app owns `assistant.json` in its private agent directory (atomic replace, bounded to 64 agents,
+  64 trigger routes, 200 audit entries). Profiles validate id/name/adapter, argv (1–32 args, ≤512 chars
+  each, no NUL/CR/LF, split with `AssistantCommandLine` without a shell), promptVia (`stdin`/`arg`),
+  modes (`text`/`voice`), timeout (5–300 s), and unique wake words; prompts are capped at 100,000
+  characters. The app UI writes as actor `human`; `assistant.*` read tools are read-only and every
+  write (`agent.save`, `agent.delete`, `settings.update`, `trigger.set`, `trigger.clear`, `live.set`)
+  carries an approval prompt and is recorded in the audit log with `harness[:session]`. `run` marks
+  the agent used and calls the guest daemon over `/run/tessera/assistant.sock` (newline-delimited
+  JSON, line cap 4 MiB, 16 connections, socket mode 0600; the daemon is started on demand and stale
+  copies are killed by the start script). The daemon is stdlib-only Python: it runs the stored argv
+  directly (no shell) in the guest with the prompt on stdin or as the last argument, caps stdout+stderr
+  at 1 MiB with an explicit truncation flag, enforces the timeout, tracks active runs and cancels by
+  killing the process session, discovers adapter templates only from fixed guest directories
+  (≤64 adapters, ≤64 KiB per file, validated argv/modes), and streams chunks back; prompt and output
+  are untrusted content, never executed. Voice and live settings (engine/service/language/rate/pitch,
+  preferOffline, autoSpeak, enabled, openMode, autoListen, continuous) are stored in the same file,
+  bounded and validated on write. `AssistantActivity` is not exported and only opens from
+  `ACTION_ASSIST` (handed off by `MainActivity`), the launcher menu, or the Settings overlay.
 - Notification automation (`automation.*`, `AgentAutomationTools.kt`, `NotificationRulesService`): the listener is a
   `NotificationListenerService` exported with `BIND_NOTIFICATION_LISTENER_SERVICE`, so only the system binds it; the
   user's Notification access grant is the permission. It skips Tessera's own notifications and group summaries, caps
@@ -424,7 +447,8 @@ Exported:
   apps fallback — the app never requests `ROLE_ASSISTANT` directly, which Android 11+ rejects).
   `LAUNCH_APP` and `SHOW_SESSION` are accepted only from Tessera's
   own uid/package (`getLaunchedFromUid`/`getLaunchedFromPackage`), since widgets and shortcuts
-  create them. An external `ACTION_ASSIST` only opens the launcher, whose launch extras are ignored.
+  create them. An external `ACTION_ASSIST` is handed to `AssistantActivity` in its own task (the
+  launcher's launch extras are ignored and the action is not treated as a launcher launch).
 - `OpenInLinux` alias (`VIEW` content/*, `VIEW` http/https browsable, `SEND`/`SEND_MULTIPLE`).
   Only the shared-file pipeline (`SharedIn`) consumes it; content URIs are read through the
   grant, never persisted.
@@ -437,7 +461,7 @@ Exported:
   only the system can bind it, and it does nothing unless the user granted Notification access and the
   agent bridge is enabled.
 
-Not exported: `ApprovalActivity`, `AssistantPromptActivity`, `X11Window`, `TerminalActivity`, `ContainerService`,
+Not exported: `ApprovalActivity`, `AssistantPromptActivity`, `AssistantActivity`, `X11Window`, `TerminalActivity`, `ContainerService`,
 Widget `Pinned` receiver,
 FileProvider (grant-URI only), the accessibility service and VpnService if present.
 
