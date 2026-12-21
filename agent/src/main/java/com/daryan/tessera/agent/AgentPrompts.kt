@@ -31,11 +31,11 @@ internal object AgentPrompts {
             Set up $harness against this phone, using Tessera's own tools instead of guessing paths.
 
             1. Call tessera.doctor. It checks the bridge files and revision, /run/tessera, xdotool, Node.js, Chromium, the browser helper, the generated skill and AGENTS.md note, opencode/hermes entries, displays, voice engines and microphone, Notification access, Display over other apps, and the phantom-process killer. If any check fails, call tessera.repair (packages=true installs xdotool and Node.js; system=true only if the user agrees to change Android settings), then tessera.doctor again. Chromium is optional: call browser.install only if the user wants the headless guest browser.
-               If the harness still lists old Tessera tools, call tessera.update_mcp: it refreshes the shim, skill and harness entries from this build without internet.
+               If the harness still lists old Tessera tools, it will also be told to reload when the shim reconnects to an updated app; call tessera.update_mcp if the shim, skill or harness entries are behind. Start a new harness session to reload the instructions.
             2. In $harness, add a local stdio MCP server named tessera whose command is /run/tessera/tessera-mcp. Do not edit a config file by hand if the harness has a command for it (opencode mcp add, for example).
             3. Restart or reload $harness, then list its MCP servers. tessera must be connected, and its tools must include tessera.info, display.start, device.profile, apps.mcpfy, tessera.doctor, voice.status, automation.status, browser.status and assistant.ask.
             4. Call tessera.info, tessera.capabilities and device.profile, then voice.status, automation.status and browser.status, and report the revision, tool count, unavailable tools, and which optional layers need a grant or package install.
-            5. The generated skill lives at ~/.agents/skills/tessera/SKILL.md with a matching note in ~/AGENTS.md; both refresh automatically on login when the revision changes, or immediately via tessera.repair or tessera.update_mcp. Custom rules belong in the harness's own config, not in the generated skill.
+            5. The generated skill lives at ~/.agents/skills/tessera/SKILL.md with a matching note in ~/AGENTS.md; both refresh automatically on app start and login when the revision changes, or immediately via tessera.repair or tessera.update_mcp. A running harness reloads its tool list when the shim reconnects to a changed build; start a new session for updated instructions. Custom rules belong in the harness's own config, not in the generated skill.
             If a step fails, call tessera.doctor and report the failing check id, its detail and its fix.
             """.trimIndent()
         },
@@ -83,7 +83,7 @@ internal object AgentPrompts {
             Something on this phone is broken. Diagnose it with evidence before changing anything.
 
             1. Call tessera.doctor and read every check: bridge.shim/token/revision/socket, phone.profile, guest.bridge, guest.xdotool, guest.node, guest.browserHelper, guest.chromium, harness.skill, harness.opencode/hermes/camoufox/service, displays, voice.tts, voice.recognition, voice.microphone, android.notifications, android.overlay, sessions.hung, fgs.state and android.phantom.
-            2. For each fail, quote the check id and detail. If a harness server record names a dead PID, say so; that is why the next launch reports a port in use. A skill behind the revision refreshes on the next login or via tessera.repair.
+            2. For each fail, quote the check id and detail. If a harness server record names a dead PID, say so; that is why the next launch reports a port in use. A skill behind the revision refreshes on the next app start or login, or via tessera.repair.
             3. Call tessera.repair. Add packages=true to install missing guest packages (xdotool and Node.js). Add system=true only with the user's agreement, because it changes an Android setting. For Chromium, call browser.install only with the user's agreement; it downloads Chromium and Node.js inside the guest.
             4. Notification access and Display over other apps are Android grants: point the user to Setup > Permissions (which opens the right settings pages) or quote the exact fix command tessera.doctor returns.
             5. Call tessera.doctor again. A repair is done only when the failed checks are ok.

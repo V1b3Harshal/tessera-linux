@@ -258,7 +258,12 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   `/home/user` as the app's uid on either backend when the revision moved (host marker
   `files/agent/skill-revision`, dropping from root via `setpriv` in chroot after matching the user-mode
   ownership), and a login shell runs the same offline install when the revision is behind or SKILL.md
-  is missing. Nothing in doctor/repair grants an Android permission or sends data off the phone.
+  is missing. A running harness's `tessera-mcp` process reconnects after the app restarts; `hello`
+  carries the live revision, tools, instructions and resources, and when that fingerprint changes
+  between connects the shim refreshes its cache and sends MCP `notifications/tools/list_changed`
+  before serving the next request, so a running harness reloads added/removed tools without a
+  restart (MCP cannot update instructions mid-session, so a new session reads those). Nothing in
+  doctor/repair grants an Android permission or sends data off the phone.
 
 ## 8. Archives, rootfs, store, backups
 

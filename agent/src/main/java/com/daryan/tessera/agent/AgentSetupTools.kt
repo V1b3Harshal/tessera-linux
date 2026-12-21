@@ -63,7 +63,7 @@ internal fun registerAgentSetupTools(bridge: AgentBridge) {
     add(
         "tessera.update_mcp",
         "Refresh the MCP wiring",
-        "Updates the harness side of the bridge from this build, offline: rewrites the shim, token, revision and browser helper, runs `tessera-mcp install --force` inside Linux to regenerate the skill and AGENTS.md note, and reconciles the opencode and hermes entries. Nothing is downloaded. Reconnect the harness afterwards to pick up the new tool list.",
+        "Updates the harness side of the bridge from this build, offline: rewrites the shim, token, revision and browser helper, runs `tessera-mcp install --force` inside Linux to regenerate the skill and AGENTS.md note, and reconciles the opencode and hermes entries. Nothing is downloaded. A running harness is notified to reload its tool list; start a new harness session to reload the model-facing instructions.",
         objectSchema(JSONObject()),
     ) { _, _ ->
         val report = AgentDoctor.repair(bridge = bridge, packages = false, system = false)
@@ -72,7 +72,7 @@ internal fun registerAgentSetupTools(bridge: AgentBridge) {
         report
             .put("revision", registry.revision())
             .put("tools", registry.size)
-            .put("reload", "Reconnect or restart the harness's tessera MCP server. Its tools and skill are now this build's; no internet was used.")
+            .put("reload", "Connected harnesses were told to reload their tool list. The tools and skill are now this build's; start a new harness session for updated instructions. No internet was used.")
     }
 
     add(

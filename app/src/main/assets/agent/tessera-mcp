@@ -86,6 +86,18 @@ def shim_path():
     return os.path.abspath(__file__)
 
 
+def hello_fingerprint(hello):
+    """What a connected harness sees as the surface: revision, instructions, resource list."""
+    if not isinstance(hello, dict):
+        return None
+    resources = tuple(
+        (item.get("uri"), item.get("name"), item.get("description", ""))
+        for item in hello.get("resources", [])
+        if isinstance(item, dict)
+    )
+    return (hello.get("revision", ""), hello.get("instructions", ""), resources)
+
+
 class Bridge:
     """One persistent connection to the app. Requests are matched by id."""
 
@@ -97,12 +109,14 @@ class Bridge:
         self.pending = {}
         self.notifications = []
         self.notify_handler = None
+        self.hello_handler = None
         self.hello = None
         self.reader = None
         self.alive = False
         self.connect()
 
     def connect(self):
+        previous = self.hello
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(20)
         sock.connect(self.path)
@@ -119,6 +133,11 @@ class Bridge:
         except OSError:
             pass
         self.hello = self.request("hello", {}, token=token, timeout=10)
+        # Runs on the reconnecting thread after hello, never on the socket reader. An initial
+        # connect has no previous hello; a later connect compares the two so a running harness
+        # learns its tool list changed when the app was updated underneath it.
+        if self.hello_handler is not None:
+            self.hello_handler(previous, self.hello)
 
     def _read_loop(self):
         buffer = b""
@@ -220,10 +239,27 @@ class Mcp:
         self.out_lock = threading.Lock()
         self.config = user_config(bridge)
         self.disabled = set(self.config.get("disabledTools") or [])
-        self.tools = [tool for tool in bridge.hello.get("tools", []) if tool.get("name") not in self.disabled]
-        self.resources = bridge.hello.get("resources", [])
-        self.instructions = bridge.hello.get("instructions", "")
+        self.refresh(bridge.hello)
+        bridge.hello_handler = self.on_bridge_hello
         bridge.notify_handler = self.on_bridge_notification
+
+    def refresh(self, hello):
+        hello = hello or {}
+        self.tools = [
+            tool for tool in hello.get("tools", [])
+            if tool.get("name") not in self.disabled
+        ]
+        self.resources = hello.get("resources", [])
+        self.instructions = hello.get("instructions", "")
+
+    def on_bridge_hello(self, previous, hello):
+        # A reconnect reached a different app build (or a changed surface): refresh what this
+        # server reports and tell the client to list tools again. MCP has no notification for
+        # instructions; a new harness session gets those on initialize.
+        self.refresh(hello)
+        if previous is None or hello_fingerprint(previous) == hello_fingerprint(hello):
+            return
+        self.send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {}})
 
     def send(self, message):
         data = json.dumps(message, separators=(",", ":"))
@@ -497,7 +533,7 @@ def skill_text(hello, extra=""):
         "- `device.profile` — build, available identities (su, Shizuku root/shell), discovered `cmd` services, package features, default handlers, and unavailable tools with reasons and fixes.",
         "- `tessera.doctor` — diagnose the bridge, guest tools, skill sync, harness entries, displays and optional phone layers; `tessera.repair` fixes what it can; `tessera.update_mcp` refreshes the shim, skill and harness entries offline.",
         "- `voice.status`, `automation.status`, `browser.status` — whether the optional layers have their TTS/recognition engines and microphone grant, Notification access and listener, and guest Node.js/Chromium and browser helper. `tessera.doctor` reports each with its fix.",
-        "- The generated skill lives at `~/.agents/skills/tessera/SKILL.md` with a matching note in `~/AGENTS.md`; both refresh on login when the revision changes, or immediately via `tessera.repair` / `tessera.update_mcp`.",
+        "- The generated skill lives at `~/.agents/skills/tessera/SKILL.md` with a matching note in `~/AGENTS.md`; both refresh on app start or login when the revision changes, or immediately via `tessera.repair` / `tessera.update_mcp`. A running harness is told to reload its tools when the shim reconnects to a changed app build; a new session reloads the instructions.",
         "",
         "## Working safely",
         "",

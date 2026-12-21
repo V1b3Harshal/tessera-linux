@@ -46,9 +46,11 @@ Modules, in dependency order (`:app` depends on all of them):
   sees the live tool list. On app start `AgentBridge.ensureGuestSkill` refreshes `/home/user`'s
   skill as the app's uid for either backend when the revision moved (host marker
   `files/agent/skill-revision`); login shells also run the same offline install from
-  `10-tessera-agent` written by `ProotBackend.ensureGuestPath` and `chroot/enter.sh`. Setup's
-  Permissions card includes Microphone, Notification access, Display over other apps, storage
-  and Bluetooth.
+  `10-tessera-agent` written by `ProotBackend.ensureGuestPath` and `chroot/enter.sh`. The shim's
+  reconnect compares the new `hello` fingerprint (revision, instructions, resources) and sends
+  MCP `notifications/tools/list_changed` when it moves, so running harnesses reload tools
+  without a manual update; new sessions pick up instructions. Setup's Permissions card includes
+  Microphone, Notification access, Display over other apps, storage and Bluetooth.
 - `app/src/main/java/com/daryan/tessera/` — the launcher itself: `ui/` (the shared
   UI kit in `ui/Icons.kt` and `ui/common/`), `MainActivity`,
   `X11Window`, `LauncherViewModel`, `LauncherContainer` (the composition root that

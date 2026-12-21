@@ -29,6 +29,8 @@ class AgentPromptsTest {
         assertTrue("Node.js" in setup)
         assertTrue("Chromium" in setup)
         assertTrue("~/.agents/skills/tessera/SKILL.md" in setup)
+        assertTrue("tessera.update_mcp" in setup)
+        assertTrue("new harness session" in setup)
     }
 
     @Test fun `the repair prompt names every layer's checks and fixes`() {
