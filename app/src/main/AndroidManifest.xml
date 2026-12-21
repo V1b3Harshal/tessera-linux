@@ -55,6 +55,13 @@
         <!-- Shizuku, Shizuku Next and OmniShizuku: Setup checks which is installed. -->
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.krishna.omnishizuku" />
+        <!-- voice.speak / voice.listen discover installed TTS and recognition services. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
     </queries>
 
     <application

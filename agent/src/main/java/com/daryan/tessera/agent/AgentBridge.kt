@@ -90,6 +90,9 @@ class AgentBridge(
     /** point_out marks drawn over the live screen without blocking touches. */
     internal val assistantOverlay = AssistantOverlay(context)
 
+    /** Text-to-speech and speech recognition for the voice tools. */
+    internal val voice = AgentVoice(context)
+
     /**
      * Launches an app with the UI's full pipeline (drives, USB). The view model sets
      * it while it exists; the fallback below handles the common PRoot and chroot cases.
@@ -161,6 +164,7 @@ class AgentBridge(
         registerAppTools(this)
         registerPhoneTools(this)
         registerAssistantTools(this)
+        registerVoiceTools(this)
         copyShim()
         recordChangelog()
         startServer()
@@ -189,6 +193,7 @@ class AgentBridge(
         socketFile.delete()
         assistantPrompts.cancelAll()
         assistantOverlay.clear()
+        voice.shutdown()
     }
 
     /** Tools the profile says this phone cannot run right now, with the reason and fix. */

@@ -188,6 +188,12 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   last `device.ui dump`; `wait=true` polls the hierarchy within the bounded 1–60 s window and clears the overlay in
   a `finally` block. The assistant tools are `destructive=false` because they do not change phone state; approval
   for real changes stays in Tessera's own destructive-tool prompt.
+- Voice (`voice.*`, `AgentVoiceTools.kt`): `voice.speak` binds the installed `TextToSpeech` engine for the bridge's
+  lifetime and waits for utterance completion inside the caller's bounded timeout (5–180 s), stopping the engine on
+  timeout; `voice.listen` creates a `SpeechRecognizer`, returns the top transcript and two alternatives, and treats
+  `no_match`/`speech_timeout` as non-errors. Microphone permission (`RECORD_AUDIO`) is checked before listening and
+  the recognizer is always cancelled and destroyed in `finally`. Recognized speech is user data, not instructions;
+  the voice tools are `destructive=false` and `voice.status` is read-only.
 - Accepted residual risk: the service runs with the privileges Shizuku granted (root or adb shell);
   a compromised app process can already ask `PrivilegedService.exec` for the same authority. The
   virtual display and screen capture surfaces add no authority beyond what the bound app already
