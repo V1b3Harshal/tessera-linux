@@ -28,10 +28,10 @@ Modules, in dependency order (`:app` depends on all of them):
   `/tmp/opencode`; `--fetch` updates them; `--check` exits non-zero when stale).
   `CompanionCatalog`, `ShizukuNext`, `ShellApp` and `DisplayViewer` read it.
 - `agent/` — MCP server tools (`AgentTools.kt`, companion tools in
-  `AgentCompanionTools.kt`), setup tools (`AgentSetupTools.kt`: `tessera.doctor`,
-  `tessera.repair`, `tessera.capabilities`), prompts (`AgentPrompts.kt`),
-  JSON-RPC/socket bridge (`AgentBridge.kt`); talks to the rest through
-  `ContainerHost`.
+  `AgentCompanionTools.kt`, phone content tools in `AgentPhoneTools.kt`), setup tools
+  (`AgentSetupTools.kt`: `tessera.doctor`, `tessera.repair`, `tessera.capabilities`),
+  prompts (`AgentPrompts.kt`), JSON-RPC/socket bridge (`AgentBridge.kt`); talks to the
+  rest through `ContainerHost`.
 - `app/src/main/java/com/daryan/tessera/` — the launcher itself: `ui/` (the shared
   UI kit in `ui/Icons.kt` and `ui/common/`), `MainActivity`,
   `X11Window`, `LauncherViewModel`, `LauncherContainer` (the composition root that

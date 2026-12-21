@@ -167,6 +167,18 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   helpers, and `NOTHING CHANGED` post-action verification. `find`/`collect`/`scroll`/`long_press`/
   `press` escalate like `tap`/`swipe`/`text`/`key`; reads (`dump`/`tree`/`wait`/`wait_for`/`shot`)
   do not.
+- Phone content (`phone.*`, `AgentPhoneTools.kt`): reads and writes run through `PrivilegedShell`
+  as the Shizuku/su identity, never through the app's own permissions. `content query` and
+  `content insert` receive SQL `--where` / `--bind` values built from typed arguments: text is
+  single-quote escaped (`sqlText`/`likePattern`), numbers are parsed as numbers, package names are
+  matched against `[A-Za-z0-9_.]+`, phone numbers against `[+*#0-9]`, and lengths are capped per
+  field. Queries are piped through `awk` to cap rows before the 256 KB shell output limit; the
+  notification dump is filtered inside `awk` and capped at 220 KB. All returned notification, SMS,
+  call-log, contact and calendar text is marked in tool descriptions and result notes as phone
+  content, not instructions. Reads are `readOnly=true, sensitive=true`; every write (`phone.sms.compose`,
+  `phone.dial`, `phone.calendar.add`, `phone.alarm.set`, `phone.timer.set`) is `destructive=true`
+  with an explicit approval prompt and goes through Tessera's approval path. `phone.sms.compose`
+  only opens the composer and never sends; `phone.dial` only calls with `call=true`.
 - Accepted residual risk: the service runs with the privileges Shizuku granted (root or adb shell);
   a compromised app process can already ask `PrivilegedService.exec` for the same authority. The
   virtual display and screen capture surfaces add no authority beyond what the bound app already

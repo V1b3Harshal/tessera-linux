@@ -153,6 +153,7 @@ class AgentBridge(
         registerMacroTools(this)
         registerCommsTools(this)
         registerAppTools(this)
+        registerPhoneTools(this)
         copyShim()
         recordChangelog()
         startServer()
