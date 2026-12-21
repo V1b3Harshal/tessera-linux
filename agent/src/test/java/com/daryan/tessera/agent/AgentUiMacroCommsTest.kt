@@ -177,13 +177,180 @@ class AgentUiMacroCommsTest {
     }
 
     @Test fun `only input verbs escalate`() {
-        assertTrue(uiEscalates(JSONObject().put("verb", "tap")))
-        assertTrue(uiEscalates(JSONObject().put("verb", "swipe")))
-        assertTrue(uiEscalates(JSONObject().put("verb", "text")))
-        assertTrue(uiEscalates(JSONObject().put("verb", "key")))
-        assertFalse(uiEscalates(JSONObject().put("verb", "dump")))
-        assertFalse(uiEscalates(JSONObject().put("verb", "wait")))
-        assertFalse(uiEscalates(JSONObject().put("verb", "current")))
+        for (verb in listOf("tap", "long_press", "swipe", "scroll", "text", "key", "press", "find", "collect")) {
+            assertTrue(verb, uiEscalates(JSONObject().put("verb", verb)))
+        }
+        for (verb in listOf("dump", "wait", "wait_for", "current", "shot")) {
+            assertFalse(verb, uiEscalates(JSONObject().put("verb", verb)))
+        }
+    }
+
+    @Test fun `new ui verbs parse and enforce their bounds`() {
+        val press = parseUiRequest(JSONObject().put("verb", "long_press").put("text", "Row")) as UiRequest.LongPress
+        assertEquals("Row", press.selector.text)
+        assertEquals(600, press.durationMs)
+        val pressPoint = parseUiRequest(
+            JSONObject().put("verb", "long_press").put("x", 10).put("y", 20).put("durationMs", 900),
+        ) as UiRequest.LongPress
+        assertEquals(900, pressPoint.durationMs)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "long_press").put("x", 10).put("y", 20).put("durationMs", 50))
+        }
+
+        val scroll = parseUiRequest(JSONObject().put("verb", "scroll")) as UiRequest.Scroll
+        assertEquals("down", scroll.direction)
+        assertEquals(0.6, scroll.amount, 0.0001)
+        val byId = parseUiRequest(
+            JSONObject().put("verb", "scroll").put("direction", "up").put("id", "list").put("amount", 0.3),
+        ) as UiRequest.Scroll
+        assertEquals("list", byId.container.resourceId)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "scroll").put("amount", 0.95))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "scroll").put("direction", "sideways"))
+        }
+
+        val pressVerb = parseUiRequest(JSONObject().put("verb", "press").put("press", "home")) as UiRequest.Press
+        assertEquals("home", pressVerb.name)
+        val alias = parseUiRequest(JSONObject().put("verb", "press").put("name", "back")) as UiRequest.Press
+        assertEquals("back", alias.name)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "press").put("press", "power"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "press"))
+        }
+
+        val waitFor = parseUiRequest(
+            JSONObject().put("verb", "wait_for").put("text", "Done").put("gone", "Loading").put("app", "com.android.settings"),
+        ) as UiRequest.WaitFor
+        assertEquals("Done", waitFor.selector.text)
+        assertEquals("Loading", waitFor.gone)
+        assertEquals("com.android.settings", waitFor.app)
+        assertEquals(10_000, waitFor.timeoutMs)
+        assertFalse(waitFor.settled)
+        val settled = parseUiRequest(JSONObject().put("verb", "wait_for").put("settled", true)) as UiRequest.WaitFor
+        assertTrue(settled.settled)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "wait_for"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "wait_for").put("settled", true).put("timeoutMs", 99))
+        }
+
+        val find = parseUiRequest(
+            JSONObject().put("verb", "find").put("text", "Privacy").put("direction", "up").put("maxScrolls", 3),
+        ) as UiRequest.Find
+        assertEquals(3, find.maxScrolls)
+        assertEquals("up", find.direction)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "find").put("text", "x").put("maxScrolls", 21))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "find"))
+        }
+
+        val collect = parseUiRequest(JSONObject().put("verb", "collect")) as UiRequest.Collect
+        assertEquals(8, collect.maxScrolls)
+        assertEquals(4_000, collect.maxChars)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "collect").put("maxChars", 50))
+        }
+
+        val shot = parseUiRequest(JSONObject().put("verb", "shot")) as UiRequest.Shot
+        assertEquals(1_280, shot.maxDim)
+        assertNull(shot.path)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "shot").put("path", "relative.png"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            parseUiRequest(JSONObject().put("verb", "shot").put("maxDim", 100))
+        }
+    }
+
+    @Test fun `refs resolve against the last hierarchy and stale refs are refused`() {
+        val parsed = parseUiHierarchy(hierarchyXml)
+        val title = parsed.nodes[1]
+        assertEquals(2, refOf(parsed, title))
+        val byRef = findUiNode(parsed, UiSelector(ref = 2))
+        assertEquals("Search Settings", byRef!!.text)
+        assertEquals(2, refOf(parsed, byRef))
+        assertNull(findUiNode(parsed, UiSelector(ref = 3)))
+        assertNull(findUiNode(parsed, UiSelector(ref = 0)))
+        assertNull(findUiNode(parsed, UiSelector(ref = 2, text = "something else")))
+        assertTrue(UiSelector(ref = 2).describe().contains("ref=2"))
+        val withRef = title.toJson(2)
+        assertEquals(2, withRef.getInt("ref"))
+        assertFalse(title.toJson().has("ref"))
+    }
+
+    @Test fun `hierarchy signature changes when text checked or bounds change`() {
+        val base = parseUiHierarchy(hierarchyXml)
+        assertEquals(hierarchySignature(base), hierarchySignature(parseUiHierarchy(hierarchyXml)))
+        val textChanged = parseUiHierarchy(hierarchyXml.replace("Search Settings", "Network"))
+        assertTrue(hierarchySignature(base) != hierarchySignature(textChanged))
+        val boundsChanged = parseUiHierarchy(hierarchyXml.replace("[208,558][555,618]", "[208,558][555,700]"))
+        assertTrue(hierarchySignature(base) != hierarchySignature(boundsChanged))
+    }
+
+    @Test fun `occluder skips ancestors and children but flags a later overlay`() {
+        fun xml(extra: String) = parseUiHierarchy(
+            """<hierarchy rotation="0">""" +
+                """<node text="" class="android.widget.FrameLayout" package="com.example.app" clickable="true" bounds="[0,0][1000,1000]" />""" +
+                """<node text="Save" class="android.widget.Button" package="com.example.app" clickable="true" bounds="[100,100][300,300]" />""" +
+                """<node text="Save" class="android.widget.TextView" package="com.example.app" clickable="false" bounds="[120,120][200,200]" />""" +
+                extra +
+                """</hierarchy>""",
+        )
+        val clean = xml("")
+        val button = clean.nodes[1]
+        assertNull(occluderAt(clean, button))
+
+        val samePackageText = xml(
+            """<node text="label" class="android.widget.TextView" package="com.example.app" clickable="false" bounds="[0,0][1000,1000]" />""",
+        )
+        assertNull(occluderAt(samePackageText, samePackageText.nodes[1]))
+
+        val keyboard = xml(
+            """<node text="q" class="android.widget.Button" package="com.google.android.inputmethod.latin" clickable="true" bounds="[0,0][1000,1000]" />""",
+        )
+        val occluder = occluderAt(keyboard, keyboard.nodes[1])
+        assertNotNull(occluder)
+        assertEquals("com.google.android.inputmethod.latin", occluder!!.packageName)
+    }
+
+    @Test fun `scroll points stay inside the area and follow direction`() {
+        val box = UiBounds(0, 0, 1000, 2000)
+        val down = scrollPoints(box, "down", 0.5)
+        assertEquals(500, down[0])
+        assertTrue(down[1] > down[3])
+        assertTrue(down[1] in 0..2000 && down[3] in 0..2000)
+        val up = scrollPoints(box, "up", 0.5)
+        assertTrue(up[1] < up[3])
+        val right = scrollPoints(box, "right", 0.5)
+        assertEquals(1000, right[1])
+        assertTrue(right[0] < right[2])
+        val left = scrollPoints(box, "left", 0.5)
+        assertTrue(left[0] > left[2])
+        val fallback = scrollPoints(null, "down", 0.6)
+        assertTrue(fallback.all { it in 0..1920 })
+    }
+
+    @Test fun `screen bounds and dominant package read the hierarchy`() {
+        val parsed = parseUiHierarchy(hierarchyXml)
+        assertEquals(UiBounds(45, 521, 1227, 656), screenBoundsOf(parsed))
+        assertEquals("com.android.settings", dominantPackageOf(parsed))
+        val mixed = parseUiHierarchy(
+            """<hierarchy rotation="0">""" +
+                """<node text="a" package="com.android.systemui" bounds="[0,0][10,10]" />""" +
+                """<node text="b" package="com.example.app" bounds="[0,0][10,10]" />""" +
+                """<node text="c" package="com.example.app" bounds="[0,0][10,10]" />""" +
+                """</hierarchy>""",
+        )
+        assertEquals("com.example.app", dominantPackageOf(mixed))
+        assertNull(dominantPackageOf(UiHierarchy(null, emptyList(), 0)))
+        assertNull(screenBoundsOf(UiHierarchy(null, emptyList(), 0)))
     }
 
     @Test fun `top activity parses dumpsys activity and window lines`() {

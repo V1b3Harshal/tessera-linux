@@ -127,11 +127,71 @@ class AgentVDisplayToolsTest {
     }
 
     @Test fun `approval routes to state-changing verbs and not to reads or cleanup`() {
-        for (verb in listOf("create", "launch", "tap", "swipe", "text", "key")) {
+        for (verb in listOf("create", "launch", "tap", "long_press", "swipe", "scroll", "text", "key", "press", "find", "collect")) {
             assertTrue(verb, vdisplayEscalates(args("verb" to verb)))
         }
-        for (verb in listOf("tree", "wait", "shot", "release", "list")) {
+        for (verb in listOf("tree", "wait", "wait_for", "shot", "release", "list")) {
             assertFalse(verb, vdisplayEscalates(args("verb" to verb)))
+        }
+    }
+
+    @Test fun `vdisplay new verbs parse selectors refs and bounds`() {
+        val longPress = parseVDisplayRequest(
+            args("verb" to "long_press", "display" to 4, "ref" to 7, "durationMs" to 800),
+        ) as VDisplayRequest.LongPress
+        assertEquals(7, longPress.selector.ref)
+        assertEquals(800, longPress.durationMs)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseVDisplayRequest(args("verb" to "long_press", "display" to 4))
+        }
+
+        val scroll = parseVDisplayRequest(
+            args("verb" to "scroll", "display" to 4, "direction" to "up", "id" to "list", "amount" to 0.4),
+        ) as VDisplayRequest.Scroll
+        assertEquals("up", scroll.direction)
+        assertEquals("list", scroll.container.resourceId)
+        assertEquals(0.4, scroll.amount, 0.0001)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseVDisplayRequest(args("verb" to "scroll", "display" to 4, "amount" to 0.99))
+        }
+
+        val press = parseVDisplayRequest(args("verb" to "press", "display" to 4, "press" to "quick_settings")) as VDisplayRequest.Press
+        assertEquals("quick_settings", press.name)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseVDisplayRequest(args("verb" to "press", "display" to 4, "press" to "volume_up"))
+        }
+
+        val waitFor = parseVDisplayRequest(
+            args("verb" to "wait_for", "display" to 4, "text" to "Done", "gone" to "Loading", "settled" to true),
+        ) as VDisplayRequest.WaitFor
+        assertEquals("Done", waitFor.spec.selector.text)
+        assertEquals("Loading", waitFor.spec.gone)
+        assertTrue(waitFor.spec.settled)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseVDisplayRequest(args("verb" to "wait_for", "display" to 4))
+        }
+
+        val find = parseVDisplayRequest(
+            args("verb" to "find", "display" to 4, "text" to "Privacy", "maxScrolls" to 5),
+        ) as VDisplayRequest.Find
+        assertEquals(5, find.spec.maxScrolls)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseVDisplayRequest(args("verb" to "find", "display" to 4))
+        }
+
+        val collect = parseVDisplayRequest(
+            args("verb" to "collect", "display" to 4, "direction" to "down", "maxChars" to 2000),
+        ) as VDisplayRequest.Collect
+        assertEquals(2000, collect.spec.maxChars)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseVDisplayRequest(args("verb" to "collect", "display" to 4, "maxChars" to 10))
+        }
+
+        for (verb in listOf("long_press", "scroll", "press", "wait_for", "find", "collect")) {
+            val e = assertThrows(IllegalArgumentException::class.java) {
+                parseVDisplayRequest(args("verb" to verb, "display" to 0))
+            }
+            assertTrue(verb, e.message!!.contains("display 0"))
         }
     }
 }

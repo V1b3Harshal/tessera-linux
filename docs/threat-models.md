@@ -156,9 +156,21 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   accessibility `ACTION_SET_TEXT` on an editable node and falls back to key events.
 - `closeAll()` releases every owned display on `destroy()`; `probe()` creates and releases a tiny
   display so `device.profile` reports `virtualDisplay.supported` from a live answer.
+- Screen capture of the real screen (`PrivilegedService.screenScreenshot` → `ScreenCaptureHost`)
+  runs `screencap -p` inside the service process as the Shizuku identity, scales to the requested
+  `maxDim` (240–2400), recompresses to PNG capped at 450 KB and deletes its temp file in a
+  `finally`; the app receives only the bounded bytes. The root-only fallback in `device.ui shot`
+  base64-encodes the PNG through `su` and removes the temp file.
+- `device.ui` and `device.vdisplay` share the pure rules in `AgentUiEngine.kt`: selectors with
+  refs valid only against the last hierarchy read (stale refs refused), covered-target detection
+  (only later nodes from an interactive overlay or another package can occlude), bounded scroll
+  helpers, and `NOTHING CHANGED` post-action verification. `find`/`collect`/`scroll`/`long_press`/
+  `press` escalate like `tap`/`swipe`/`text`/`key`; reads (`dump`/`tree`/`wait`/`wait_for`/`shot`)
+  do not.
 - Accepted residual risk: the service runs with the privileges Shizuku granted (root or adb shell);
   a compromised app process can already ask `PrivilegedService.exec` for the same authority. The
-  virtual display surface adds no authority beyond what the bound app already holds.
+  virtual display and screen capture surfaces add no authority beyond what the bound app already
+  holds.
 
 ## 8. Archives, rootfs, store, backups
 

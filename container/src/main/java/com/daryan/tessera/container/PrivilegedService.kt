@@ -38,6 +38,12 @@ internal fun uidFromPackageList(text: String, packageName: String = PRIVILEGED_A
 class PrivilegedService : IPrivilegedService.Stub() {
     private val expectedUid = AtomicInteger(UID_UNINITIALIZED)
     private val vdisplay = VirtualDisplayHost()
+    private val screen = ScreenCaptureHost()
+
+    override fun screenScreenshot(maxDim: Int): Bundle {
+        requireApp()
+        return screen.screenshot(maxDim)
+    }
 
     override fun vdisplayProbe(): Bundle {
         requireApp()

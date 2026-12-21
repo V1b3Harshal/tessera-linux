@@ -161,7 +161,7 @@ private fun stepLabel(step: JSONObject): String = when (val op = step.optString(
 
 internal class MacroRunner(private val bridge: AgentBridge) {
     private val shell = PrivilegedShell(bridge)
-    private val ui = UiController(shell)
+    private val ui = UiController(shell, bridge.context)
 
     private suspend fun cmdStep(step: JSONObject): JSONObject {
         val service = validateCmdServiceName(step.requireString("service"))

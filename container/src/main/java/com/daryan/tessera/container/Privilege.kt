@@ -246,6 +246,14 @@ object Privilege : PrivilegedExecutor {
         val scaled: Boolean,
     )
 
+    data class ScreenShot(
+        val png: ByteArray,
+        val width: Int,
+        val height: Int,
+        val luma: Int,
+        val scaled: Boolean,
+    )
+
     private fun requireVirtualDisplay(display: Int) {
         require(display > 0) {
             "display $display refused: display 0 is the user's screen; virtual displays use the positive id returned by create"
@@ -411,6 +419,26 @@ object Privilege : PrivilegedExecutor {
             }
         }
 
+    /** Captures the real screen (display 0) through the privileged service as a bounded PNG. */
+    suspend fun screenScreenshot(context: Context, maxDim: Int): BinderOutcome<ScreenShot> =
+        binderCall(context) { bound ->
+            val bundle = bound.screenScreenshot(maxDim)
+            if (!bundle.getBoolean(ScreenCaptureHost.KEY_OK, false)) {
+                throw IllegalStateException(
+                    bundle.getString(ScreenCaptureHost.KEY_ERR) ?: "the screen capture service refused the call",
+                )
+            }
+            val png = bundle.getByteArray(ScreenCaptureHost.KEY_PNG)
+                ?: throw IllegalStateException("the screen capture service returned no screenshot bytes")
+            ScreenShot(
+                png = png,
+                width = bundle.getInt(ScreenCaptureHost.KEY_WIDTH, 0),
+                height = bundle.getInt(ScreenCaptureHost.KEY_HEIGHT, 0),
+                luma = bundle.getInt(ScreenCaptureHost.KEY_LUMA, 0),
+                scaled = bundle.getBoolean(ScreenCaptureHost.KEY_SCALED, false),
+            )
+        }
+
     /** Stops the Shizuku user service, so no root process outlives the launcher. */
     fun stop() {
         val conn = connection ?: return
@@ -483,7 +511,7 @@ object Privilege : PrivilegedExecutor {
                 )
                     .daemon(false)
                     .processNameSuffix("privileged")
-                    .version(4)
+                    .version(5)
                     .debuggable(false)
                 args = serviceArgs
                 runCatching { Shizuku.bindUserService(serviceArgs, conn) }

@@ -39,7 +39,8 @@ internal data class UiNode(
     val editable: Boolean = false,
 ) {
     /** Compact MCP shape: keep what an agent needs to choose a target, drop fields that are empty or false. */
-    fun toJson(): JSONObject = JSONObject().apply {
+    fun toJson(ref: Int? = null): JSONObject = JSONObject().apply {
+        if (ref != null) put("ref", ref)
         if (text.isNotEmpty()) put("text", text)
         if (desc.isNotEmpty()) put("desc", desc)
         if (resourceId.isNotEmpty()) put("id", resourceId)
@@ -132,10 +133,134 @@ internal fun parseUiHierarchy(xml: String, maxNodes: Int = 1_000): UiHierarchy {
 
 /** First node matching [selector], preferring clickable matches and nodes with bounds. */
 internal fun findUiNode(hierarchy: UiHierarchy, selector: UiSelector, requireBounds: Boolean = false): UiNode? {
+    if (selector.ref != null) {
+        val node = hierarchy.nodes.getOrNull(selector.ref - 1) ?: return null
+        if (!selector.matches(node) || (requireBounds && node.bounds == null)) return null
+        return node
+    }
     val matches = hierarchy.nodes.filter { node ->
         selector.matches(node) && (!requireBounds || node.bounds != null)
     }
     return matches.firstOrNull { it.clickable } ?: matches.firstOrNull()
+}
+
+/** Position of [node] in the hierarchy plus one: the ref a dump returns and a later selector uses. */
+internal fun refOf(hierarchy: UiHierarchy, node: UiNode): Int? {
+    val index = hierarchy.nodes.indexOfFirst { it === node }
+    return if (index >= 0) index + 1 else null
+}
+
+/** A stable signature of what is on screen, for telling whether an action changed it. */
+internal fun hierarchySignature(hierarchy: UiHierarchy): String = buildString {
+    append(hierarchy.rotation ?: "-")
+    append('|')
+    for (node in hierarchy.nodes) {
+        append(node.text).append('\u001f')
+        append(node.desc).append('\u001f')
+        append(node.resourceId).append('\u001f')
+        append(node.packageName).append('\u001f')
+        append(node.checked).append('\u001f')
+        append(node.bounds?.toJson()?.toString() ?: "").append('\u001e')
+    }
+}
+
+/**
+ * The deepest node whose bounds contain the point, if it is not [target] and not inside it.
+ * A clickable target whose centre belongs to an unrelated window (a keyboard, a dialog) is
+ * reported as covered instead of being tapped blind. Only nodes drawn after the target in the
+ * hierarchy (later siblings, overlays, other windows) can cover it; ancestors appear earlier.
+ */
+internal fun occluderAt(hierarchy: UiHierarchy, target: UiNode): UiNode? {
+    val bounds = target.bounds ?: return null
+    val targetIndex = hierarchy.nodes.indexOfFirst { it === target }
+    if (targetIndex < 0) return null
+    val x = bounds.centerX
+    val y = bounds.centerY
+    var hit: UiNode? = null
+    for (i in targetIndex + 1 until hierarchy.nodes.size) {
+        val node = hierarchy.nodes[i]
+        val b = node.bounds ?: continue
+        if (b.right <= b.left || b.bottom <= b.top) continue
+        if (x < b.left || x > b.right || y < b.top || y > b.bottom) continue
+        val insideTarget = b.left >= bounds.left && b.top >= bounds.top && b.right <= bounds.right && b.bottom <= bounds.bottom
+        if (insideTarget) continue
+        val foreign = node.packageName.isNotEmpty() && node.packageName != target.packageName
+        if (!node.clickable && !node.longClickable && !node.scrollable && !foreign) continue
+        hit = node
+    }
+    return hit
+}
+
+/** Scroll gesture points inside [area] (or a default 1080x1920 when the hierarchy gave none). */
+internal fun scrollPoints(area: UiBounds?, direction: String, amount: Double): IntArray {
+    val box = area ?: UiBounds(0, 0, 1080, 1920)
+    val width = (box.right - box.left).coerceAtLeast(1)
+    val height = (box.bottom - box.top).coerceAtLeast(1)
+    val fraction = amount.coerceIn(0.1, 0.9)
+    return when (direction) {
+        "up" -> {
+            val x = box.left + width / 2
+            val start = box.top + (height * 0.25).toInt()
+            val end = box.top + (height * (0.25 + 0.5 * fraction)).toInt()
+            intArrayOf(x, start, x, end)
+        }
+        "down" -> {
+            val x = box.left + width / 2
+            val start = box.top + (height * 0.75).toInt()
+            val end = box.top + (height * (0.75 - 0.5 * fraction)).toInt()
+            intArrayOf(x, start, x, end)
+        }
+        "right" -> {
+            val y = box.top + height / 2
+            val start = box.left + (width * 0.25).toInt()
+            val end = box.left + (width * (0.25 + 0.5 * fraction)).toInt()
+            intArrayOf(start, y, end, y)
+        }
+        else -> {
+            val y = box.top + height / 2
+            val start = box.left + (width * 0.75).toInt()
+            val end = box.left + (width * (0.75 - 0.5 * fraction)).toInt()
+            intArrayOf(start, y, end, y)
+        }
+    }
+}
+
+/** Named system buttons: live uses input keyevent or cmd statusbar; vdisplay uses the keycode. */
+internal val NAMED_PRESSES = listOf("back", "home", "recents", "notifications", "quick_settings")
+
+internal fun keyCodeForPress(name: String): String? = when (name.lowercase()) {
+    "back" -> "KEYCODE_BACK"
+    "home" -> "KEYCODE_HOME"
+    "recents" -> "KEYCODE_APP_SWITCH"
+    "notifications" -> "KEYCODE_NOTIFICATION"
+    else -> null
+}
+
+/**
+ * Last hierarchy read per screen key ("live" or "display:<id>"), so a ref returned by dump/tree
+ * resolves until the next read and a stale one is refused instead of hitting an old position.
+ */
+internal object UiSnapshots {
+    private data class Entry(val hierarchy: UiHierarchy, val at: Long)
+    private val entries = HashMap<String, Entry>()
+    private const val TTL_MS = 120_000L
+
+    fun put(key: String, hierarchy: UiHierarchy) {
+        synchronized(this) { entries[key] = Entry(hierarchy, System.currentTimeMillis()) }
+    }
+
+    fun get(key: String): UiHierarchy? = synchronized(this) {
+        val entry = entries[key] ?: return null
+        if (System.currentTimeMillis() - entry.at > TTL_MS) {
+            entries.remove(key)
+            return null
+        }
+        entry.hierarchy
+    }
+
+    fun clear(key: String) {
+        synchronized(this) { entries.remove(key) }
+    }
 }
 
 internal fun decodeXmlEntities(text: String): String {
@@ -162,9 +287,10 @@ internal data class UiSelector(
     val resourceId: String? = null,
     val packageName: String? = null,
     val clickable: Boolean? = null,
+    val ref: Int? = null,
 ) {
     val isEmpty: Boolean
-        get() = text == null && desc == null && resourceId == null && packageName == null && clickable == null
+        get() = text == null && desc == null && resourceId == null && packageName == null && clickable == null && ref == null
 
     fun matches(node: UiNode): Boolean {
         if (text != null && !node.text.contains(text, ignoreCase = true)) return false
@@ -176,6 +302,7 @@ internal data class UiSelector(
     }
 
     fun describe(): String = buildList {
+        ref?.let { add("ref=$it") }
         text?.let { add("text~\"$it\"") }
         desc?.let { add("desc~\"$it\"") }
         resourceId?.let { add("id=$it") }
@@ -242,7 +369,113 @@ internal fun encodeInputText(raw: String): String = validateInputText(raw).repla
 
 /** Decides whether a `device.ui` call changes the screen and so needs the usual approval. */
 internal fun uiEscalates(args: JSONObject): Boolean =
-    args.optString("verb").lowercase() in setOf("tap", "swipe", "text", "key")
+    args.optString("verb").lowercase() in
+        setOf("tap", "long_press", "swipe", "scroll", "text", "key", "press", "find", "collect")
+
+internal val SCROLL_DIRECTIONS = listOf("up", "down", "left", "right")
+
+internal fun selectorField(args: JSONObject, key: String, max: Int): String? =
+    args.optionalString(key)?.also {
+        if (it.length > max) throw IllegalArgumentException("$key must be at most $max characters")
+    }
+
+internal fun directionField(args: JSONObject): String =
+    (args.optionalString("direction") ?: "down").lowercase().also {
+        if (it !in SCROLL_DIRECTIONS) throw IllegalArgumentException("direction must be one of $SCROLL_DIRECTIONS")
+    }
+
+internal data class WaitForSpec(
+    val selector: UiSelector,
+    val gone: String?,
+    val app: String?,
+    val settled: Boolean,
+    val timeoutMs: Long,
+    val intervalMs: Long,
+    val settleMs: Long,
+)
+
+internal fun parseWaitForSpec(args: JSONObject, defaultTimeoutMs: Long = 10_000): WaitForSpec {
+    val selector = selectorFrom(args)
+    val gone = selectorField(args, "gone", 200)
+    val app = args.optionalString("app")?.let(::requirePackageName)
+    val settled = args.optBoolean("settled", false)
+    if (selector.isEmpty && gone == null && app == null && !settled) {
+        throw IllegalArgumentException("wait_for needs at least one condition: selector fields, gone, app or settled")
+    }
+    return WaitForSpec(
+        selector = selector,
+        gone = gone,
+        app = app,
+        settled = settled,
+        timeoutMs = args.optLong("timeoutMs", defaultTimeoutMs).also {
+            if (it !in 100..60_000) throw IllegalArgumentException("timeoutMs must be 100 to 60000")
+        },
+        intervalMs = args.optLong("intervalMs", 300).also {
+            if (it !in 50..5_000) throw IllegalArgumentException("intervalMs must be 50 to 5000")
+        },
+        settleMs = args.optLong("settleMs", 500).also {
+            if (it !in 100..5_000) throw IllegalArgumentException("settleMs must be 100 to 5000")
+        },
+    )
+}
+
+internal data class FindSpec(val selector: UiSelector, val direction: String, val maxScrolls: Int)
+
+internal fun parseFindSpec(args: JSONObject): FindSpec {
+    val selector = selectorFrom(args)
+    if (selector.isEmpty) throw IllegalArgumentException("find needs a selector (text, desc, id, package, clickable)")
+    return FindSpec(
+        selector = selector,
+        direction = directionField(args),
+        maxScrolls = args.optInt("maxScrolls", 8).also {
+            if (it !in 1..20) throw IllegalArgumentException("maxScrolls must be 1 to 20")
+        },
+    )
+}
+
+internal data class CollectSpec(val direction: String, val maxScrolls: Int, val maxChars: Int)
+
+internal fun parseCollectSpec(args: JSONObject): CollectSpec = CollectSpec(
+    direction = directionField(args),
+    maxScrolls = args.optInt("maxScrolls", 8).also {
+        if (it !in 1..20) throw IllegalArgumentException("maxScrolls must be 1 to 20")
+    },
+    maxChars = args.optInt("maxChars", 4_000).also {
+        if (it !in 100..20_000) throw IllegalArgumentException("maxChars must be 100 to 20000")
+    },
+)
+
+internal fun parseLongPressDuration(args: JSONObject): Int =
+    args.optInt("durationMs", 600).also {
+        if (it !in 100..10_000) throw IllegalArgumentException("durationMs must be 100 to 10000")
+    }
+
+/** Bounds of every node on screen, or null when the hierarchy gave none. */
+internal fun screenBoundsOf(hierarchy: UiHierarchy): UiBounds? {
+    var left = Int.MAX_VALUE
+    var top = Int.MAX_VALUE
+    var right = Int.MIN_VALUE
+    var bottom = Int.MIN_VALUE
+    for (node in hierarchy.nodes) {
+        val b = node.bounds ?: continue
+        left = minOf(left, b.left)
+        top = minOf(top, b.top)
+        right = maxOf(right, b.right)
+        bottom = maxOf(bottom, b.bottom)
+    }
+    return if (left < right && top < bottom) UiBounds(left, top, right, bottom) else null
+}
+
+/** Package with the most nodes in the hierarchy, ignoring system UI chrome. */
+internal fun dominantPackageOf(hierarchy: UiHierarchy): String? {
+    val counts = HashMap<String, Int>()
+    for (node in hierarchy.nodes) {
+        val pkg = node.packageName
+        if (pkg.isEmpty() || pkg == "android" || pkg == "com.android.systemui") continue
+        counts[pkg] = (counts[pkg] ?: 0) + 1
+    }
+    return counts.maxByOrNull { it.value }?.key
+}
 
 private const val MAX_TEXT = 600
 private const val MAX_ID = 240

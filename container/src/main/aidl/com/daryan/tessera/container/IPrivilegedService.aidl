@@ -74,6 +74,9 @@ interface IPrivilegedService {
     /** Lists the virtual displays currently owned by this service as `id\\tw\\th\\td` lines. */
     Bundle vdisplayList() = 18;
 
+    /** Captures a PNG of the real screen (display 0), scaled to maxDim and byte-capped. */
+    Bundle screenScreenshot(in int maxDim) = 19;
+
     /** Shizuku's reserved code for stopping the service. */
     void destroy() = 16777114;
 }
