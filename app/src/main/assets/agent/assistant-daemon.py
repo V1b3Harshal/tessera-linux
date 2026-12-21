@@ -525,8 +525,13 @@ def main():
         server.bind(SOCKET_PATH)
         try:
             os.chmod(SOCKET_PATH, 0o600)
-        except OSError:
-            pass
+            # A chroot guest shell runs as root, while the app connects as its own uid; hand the
+            # socket to the app so the private agent-guest folder stays the only way in.
+            app_uid = int(os.environ.get("TESSERA_ASSISTANT_UID", "-1"))
+            if os.geteuid() == 0 and app_uid > 0:
+                os.chown(SOCKET_PATH, app_uid, app_uid)
+        except (OSError, ValueError) as exc:
+            log("could not set socket ownership:", exc)
         server.listen(16)
         with open(PID_PATH, "w", encoding="utf-8") as handle:
             handle.write(str(os.getpid()) + "\n")

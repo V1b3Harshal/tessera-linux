@@ -104,7 +104,7 @@ internal object AssistantDaemon {
             if (alive != null) return@withLock alive
             runCatching { socketFile(bridge).delete() }
         }
-        val result = runGuest(bridge, START_SCRIPT)
+        val result = runGuest(bridge, startScript(bridge.context.applicationInfo.uid))
         if (!result.ok) {
             throw IllegalStateException(
                 result.err.ifBlank { result.text }.trim()
@@ -162,7 +162,7 @@ internal object AssistantDaemon {
     suspend fun runGuest(bridge: AgentBridge, script: String) =
         bridge.guest(script)
 
-    private val START_SCRIPT = """
+    private fun startScript(appUid: Int) = """
         $GUEST_PATH
         DIR=/run/tessera
         [ -f "${'$'}DIR/$SCRIPT" ] || { echo "$SCRIPT is missing from ${'$'}DIR; call tessera.repair" >&2; exit 1; }
@@ -171,6 +171,7 @@ internal object AssistantDaemon {
         sleep 0.15
         pkill -KILL -f "[a]ssistant-daemon.py" 2>/dev/null
         rm -f "${'$'}DIR/$SOCKET" "${'$'}DIR/$PID"
+        export TESSERA_ASSISTANT_UID=$appUid
         nohup python3 "${'$'}DIR/$SCRIPT" >$LOG_PATH 2>&1 </dev/null &
         echo ASSISTANT_STARTED
     """.trimIndent()
