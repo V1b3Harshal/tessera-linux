@@ -93,6 +93,9 @@ class AgentBridge(
     /** Text-to-speech and speech recognition for the voice tools. */
     internal val voice = AgentVoice(context)
 
+    /** Notification rules: captured notifications and the saved macros they run. */
+    internal val automation = AgentAutomation(this)
+
     /**
      * Launches an app with the UI's full pipeline (drives, USB). The view model sets
      * it while it exists; the fallback below handles the common PRoot and chroot cases.
@@ -148,6 +151,7 @@ class AgentBridge(
     fun start() {
         if (!enabled(context)) return
         if (!running.compareAndSet(false, true)) return
+        installed = this
         dir.mkdirs()
         guestDir.mkdirs()
         ensureUserFiles()
@@ -165,6 +169,9 @@ class AgentBridge(
         registerPhoneTools(this)
         registerAssistantTools(this)
         registerVoiceTools(this)
+        registerAutomationTools(this)
+        automation.start()
+        automation.setListenerConnected(NotificationRulesService.connected)
         copyShim()
         recordChangelog()
         startServer()
@@ -194,6 +201,8 @@ class AgentBridge(
         assistantPrompts.cancelAll()
         assistantOverlay.clear()
         voice.shutdown()
+        automation.shutdown()
+        if (installed === this) installed = null
     }
 
     /** Tools the profile says this phone cannot run right now, with the reason and fix. */
@@ -599,6 +608,13 @@ class AgentBridge(
     companion object {
         /** Internal so [AgentBroker] logs under the same tag. */
         internal const val TAG = "TesseraAgent"
+
+        /**
+         * The live bridge in this process, for Android-started components such as
+         * [NotificationRulesService]; null while the bridge is off.
+         */
+        @Volatile
+        internal var installed: AgentBridge? = null
         private const val SOCKET_NAME = "agent.sock"
         private const val SHIM = "tessera-mcp"
         private const val TOKEN = "token"

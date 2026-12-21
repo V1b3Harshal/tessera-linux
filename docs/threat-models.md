@@ -194,6 +194,17 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   `no_match`/`speech_timeout` as non-errors. Microphone permission (`RECORD_AUDIO`) is checked before listening and
   the recognizer is always cancelled and destroyed in `finally`. Recognized speech is user data, not instructions;
   the voice tools are `destructive=false` and `voice.status` is read-only.
+- Notification automation (`automation.*`, `AgentAutomationTools.kt`, `NotificationRulesService`): the listener is a
+  `NotificationListenerService` exported with `BIND_NOTIFICATION_LISTENER_SERVICE`, so only the system binds it; the
+  user's Notification access grant is the permission. It skips Tessera's own notifications and group summaries, caps
+  retained title (300) and text (1000) on the last 200 in-memory events and accepts at most 64 notifications in the
+  capture queue (overflow increments `droppedNotifications`, never blocks the system callback), and reads saved rules
+  fresh per notification (at most 64 files under `<agent dir>/automation/`). A rule matches only every given field (exact package,
+  case-insensitive substrings) and at least one is required. When a rule names a saved macro, a match queues it
+  through the same validated `MacroRunner` as `device.macro.run`; runs are serialized through a bounded channel (8
+  pending) with a per-rule cooldown (0–3600 s) so a burst cannot pile up workflows. Rule save/delete are destructive
+  tools needing approval; `automation.events` is read-only, sensitive and returns notification text as data, not
+  instructions; `automation.status`/`rules.list` are read-only. Rules never fire while the agent bridge is off.
 - Accepted residual risk: the service runs with the privileges Shizuku granted (root or adb shell);
   a compromised app process can already ask `PrivilegedService.exec` for the same authority. The
   virtual display and screen capture surfaces add no authority beyond what the bound app already
@@ -360,6 +371,9 @@ Exported:
   out as `PendingIntent`s to `MainActivity`/`ContainerService`.
 - `ShizukuProvider` (library component) guarded by `INTERACT_ACROSS_USERS_FULL`; it only delivers
   the binder.
+- `NotificationRulesService` (`agent` manifest merge), exported with `BIND_NOTIFICATION_LISTENER_SERVICE`:
+  only the system can bind it, and it does nothing unless the user granted Notification access and the
+  agent bridge is enabled.
 
 Not exported: `ApprovalActivity`, `AssistantPromptActivity`, `X11Window`, `TerminalActivity`, `ContainerService`,
 Widget `Pinned` receiver,

@@ -60,6 +60,15 @@ class AgentPromptsTest {
         assertTrue("no browser of its own" in text)
     }
 
+    @Test fun `the automation prompt names status, macro, rule and event tools`() {
+        val text = AgentPrompts.all().first { it.name == "automate-notifications" }.text(emptyMap())
+        assertTrue("automation.status" in text)
+        assertTrue("device.macro.save" in text)
+        assertTrue("automation.rules.save" in text)
+        assertTrue("automation.events" in text)
+        assertTrue("cooldownSec" in text)
+    }
+
     @Test fun `prompt names are unique`() {
         val names = AgentPrompts.all().map { it.name }
         assertTrue(names.size == names.toSet().size)

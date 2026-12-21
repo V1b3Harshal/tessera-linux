@@ -1,2 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Notification rules fire only while the user granted Notification access and the
+             agent bridge is on; BIND_NOTIFICATION_LISTENER_SERVICE lets only the system bind it. -->
+        <service
+            android:name="com.daryan.tessera.agent.NotificationRulesService"
+            android:label="Tessera notification rules"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+    </application>
+
+</manifest>
