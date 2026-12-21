@@ -53,11 +53,27 @@ class AgentPromptsTest {
         assertTrue("display.input" in text)
     }
 
-    @Test fun `the page prompt points at the phone browser and camoufox`() {
+    @Test fun `the page prompt points at the phone browser, the guest browser and camoufox`() {
         val text = AgentPrompts.all().first { it.name == "show-a-page" }.text(emptyMap())
         assertTrue("web.open" in text)
+        assertTrue("browser.status" in text)
+        assertTrue("browser.install" in text)
+        assertTrue("browser.snapshot" in text)
+        assertTrue("browser.close" in text)
         assertTrue("camoufox" in text)
-        assertTrue("no browser of its own" in text)
+    }
+
+    @Test fun `the browser prompt names every browser tool and the approval split`() {
+        val text = AgentPrompts.all().first { it.name == "drive-a-browser" }.text(emptyMap())
+        for (tool in listOf(
+            "browser.status", "browser.install", "browser.start", "browser.goto", "browser.snapshot",
+            "browser.click", "browser.type", "browser.press", "browser.wait_for", "browser.eval",
+            "browser.screenshot", "browser.close",
+        )) {
+            assertTrue(tool in text)
+        }
+        assertTrue("untrusted" in text)
+        assertTrue("approval" in text)
     }
 
     @Test fun `the automation prompt names status, macro, rule and event tools`() {

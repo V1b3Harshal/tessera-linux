@@ -30,7 +30,8 @@ Modules, in dependency order (`:app` depends on all of them):
 - `agent/` — MCP server tools (`AgentTools.kt`, companion tools in
   `AgentCompanionTools.kt`, phone content tools in `AgentPhoneTools.kt`, assistant handoff tools in
   `AgentAssistantTools.kt`, voice tools in `AgentVoiceTools.kt`, notification automation rules and
-  the listener in `AgentAutomationTools.kt`), setup tools
+  the listener in `AgentAutomationTools.kt`, optional guest browser tools in `AgentBrowserTools.kt`
+  backed by `BrowserServer.kt`), setup tools
   (`AgentSetupTools.kt`: `tessera.doctor`, `tessera.repair`, `tessera.capabilities`),
   prompts (`AgentPrompts.kt`), JSON-RPC/socket bridge (`AgentBridge.kt`); talks to the
   rest through `ContainerHost`.
@@ -39,8 +40,9 @@ Modules, in dependency order (`:app` depends on all of them):
   `X11Window`, `LauncherViewModel`, `LauncherContainer` (the composition root that
   implements `ContainerHost`), `files/GuestFiles.kt` (one-shot guest shells for file
   and display tools).
-- `app/src/main/assets/agent/` — `tessera-mcp` shim and
-  `camoufox-mcp-server.mjs` (installed into the guest by repair).
+- `app/src/main/assets/agent/` — `tessera-mcp` shim,
+  `camoufox-mcp-server.mjs` and `browser-bridge.mjs` (the optional headless Chromium helper;
+  both installed into the guest's `/run/tessera` by repair/`copyShim()`).
 - `app/src/main/assets/chroot/enter.sh` — chroot setup (binds, X socket, DNS).
 
 ## Security and refactor freeze

@@ -170,6 +170,7 @@ class AgentBridge(
         registerAssistantTools(this)
         registerVoiceTools(this)
         registerAutomationTools(this)
+        registerBrowserTools(this)
         automation.start()
         automation.setListenerConnected(NotificationRulesService.connected)
         copyShim()
@@ -420,6 +421,25 @@ class AgentBridge(
                 val fresh = context.assets.open("agent/camoufox-mcp-server.mjs").use { it.readBytes() }
                 if (!wrapper.exists() || !wrapper.readBytes().contentEquals(fresh)) wrapper.writeBytes(fresh)
                 wrapper.setReadable(true, false)
+            }
+            // The optional browser helper is started by node inside the guest; readable is enough.
+            // Replace through a temp file so an existing helper of any owner/mode is swapped in one rename.
+            runCatching {
+                val helper = File(guestDir, "browser-bridge.mjs")
+                val fresh = context.assets.open("agent/browser-bridge.mjs").use { it.readBytes() }
+                if (!helper.exists() || !helper.readBytes().contentEquals(fresh)) {
+                    val tmp = File(guestDir, "browser-bridge.mjs.tmp")
+                    tmp.writeBytes(fresh)
+                    tmp.setReadable(true, false)
+                    if (!tmp.renameTo(helper)) {
+                        helper.delete()
+                        if (!tmp.renameTo(helper)) {
+                            tmp.delete()
+                            throw java.io.IOException("could not install browser-bridge.mjs")
+                        }
+                    }
+                    helper.setReadable(true, false)
+                }
             }
             File(guestDir, "revision").writeText(registry.revision())
         }.onFailure { Log.w(TAG, "couldn't install $SHIM", it) }

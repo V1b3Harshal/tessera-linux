@@ -209,6 +209,38 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   a compromised app process can already ask `PrivilegedService.exec` for the same authority. The
   virtual display and screen capture surfaces add no authority beyond what the bound app already
   holds.
+- Optional guest browser (`browser.*`, `AgentBrowserTools.kt`, `BrowserServer.kt`,
+  `app/src/main/assets/agent/browser-bridge.mjs`): headless Chromium is not installed by default.
+  `browser.status` is read-only and reports whether Chromium (`installed`) and Node.js (`node`,
+  required by the helper) are present; `browser.install` is destructive (approval) and runs only
+  `apt-get update` + `apt-get install -y --no-install-recommends chromium` (plus `nodejs` only
+  when node is missing) with a 15-minute timeout inside the guest. `browser.start`/`browser.close` are non-destructive service controls.
+  The Node helper copies into the app's private guest folder by `copyShim()` (readable, mode 0644),
+  runs detached under its own one-shot shell session (`browser-server`) on `nohup`, and is reaped
+  with Chromium by the app's startup sweep. It owns one Chromium with `--remote-debugging-pipe`
+  (NUL-delimited CDP JSON on fd 3/4, never a TCP debug port), `--no-sandbox` is required because
+  the guest runs as the container's root identity inside the kernel sandbox boundary (Android
+  app/UID isolation plus chroot), binds `127.0.0.1` on a kernel-chosen port, and publishes port
+  and a fresh 96-bit hex token to `/run/tessera/browser.json` (the app's private folder, mode
+  0644); every request compares the token in constant time. The helper caps requests at 1 MiB per
+  line, responses at 24 MiB (screenshot cap 16 MiB), CDP output at 64 MiB, idle-exits after 30
+  minutes, and serializes requests. The Kotlin client caps reply lines at 24 MiB and validates the
+  registry before use; a dead helper's registry is removed on the next call or status. Page tools
+  are bounded: URLs only http/https/file/about/data up to 8192 chars without control characters;
+  snapshot text 500–50000 chars (default 12000), elements 1–300 (default 100, visible interactive
+  only, password values excluded), selector 500 chars, type 8000 chars, eval expression 20000
+  chars, wait text 2000 chars, timeouts 100–60000 ms, eval results refused over 1 MB. Refs
+  (`e1`–`e300`) live only in the page's last snapshot array, are cleared on navigation, and stale,
+  unknown or unsnapshotted refs are refused before any input. Clicks scroll the target to center
+  and refuse if another element covers the click point, then send real CDP mouse events. Page
+  content, snapshot text and eval values are returned as untrusted data, not instructions.
+  `browser.goto`/`click`/`type`/`press`/`eval` are destructive (approval required) because they
+  change remote state; `snapshot`/`wait_for` are read-only (snapshot is sensitive), `screenshot`
+  is non-destructive and writes only under `/sdcard`, `/storage/emulated/0`,
+  `/storage/self/primary` or Tessera's diagnostics folder via `browserShotFile` path validation
+  plus `saveShot` scaling (240–2400 px, default 1280). The persistent Chromium profile
+  (`/run/tessera/browser-profile`) keeps cookies/logins across restarts and stays inside the
+  app-private guest folder; no cleanup tool deletes it.
 
 ## 8. Archives, rootfs, store, backups
 
@@ -393,6 +425,11 @@ handled for choosing a client, not as an inbound entry point.
 - Linux web UIs are reached in the phone's browser at the session's loopback port; the browser is
   a separate principal. `WebUi` credentials are app-side manifest data, not injected into pages.
 - Loopback servers are started by the guest app; Tessera never proxies them.
+- The optional headless browser helper (`browser-bridge.mjs`) binds loopback only, chooses an
+  ephemeral port, and requires a per-start 96-bit token from the app's private registry; page
+  data and eval results are untrusted input returned to the agent, not instructions. Chromium
+  runs with `--no-sandbox` inside the guest chroot and is opt-in (`browser.install` needs
+  approval). Profile data stays under the app-private guest folder.
 
 ## 16. Freeze list (T0-6)
 
