@@ -265,6 +265,7 @@ fun SetupScreen(
             }
         }
         if (state.mcp) item { AgentConnectCard() }
+        item { AssistantRoleItem() }
 
         item {
             val chroot = state.mode == BackendMode.CHROOT
@@ -375,6 +376,60 @@ private fun AndroidPermissionsCard() {
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Android's digital assistant role. The manifest's ACTION_ASSIST filter puts Tessera in the
+ * system picker; Android no longer lets an app request ROLE_ASSISTANT itself, so this row checks
+ * the role and opens the system picker where the user selects Tessera.
+ */
+@Composable
+private fun AssistantRoleItem() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(android.app.role.RoleManager::class.java) }
+    if (manager == null) return
+    var revision by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) revision++
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val available = remember(revision, manager) {
+        manager.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT)
+    }
+    val held = remember(revision, manager) {
+        manager.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)
+    }
+    if (!available) return
+    SetupItem(
+        state = if (held) ItemState.Done else ItemState.Todo,
+        title = "Digital assistant",
+        body = if (held) {
+            "On: Tessera is the phone's digital assistant. The AI button or assistant gesture opens Tessera; harnesses in Linux reach the assistant.* tools."
+        } else {
+            "Off: Tessera is in Android's digital assistant picker but is not selected. Choose Tessera in the system picker so the AI button or assistant gesture opens it."
+        },
+    ) {
+        if (!held) {
+            FilledTonalButton(
+                onClick = {
+                    // Android rejects createRequestRoleIntent(ROLE_ASSISTANT) on 11+, so open the
+                    // system picker directly; fall back to Default apps when the OEM lacks it.
+                    val opened = runCatching {
+                        context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+                    }.isSuccess || runCatching {
+                        context.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                    }.isSuccess
+                    if (opened) revision++
+                },
+                modifier = Modifier.padding(top = 8.dp),
+            ) { Text("Open assistant picker") }
         }
     }
 }

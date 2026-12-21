@@ -90,6 +90,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Puts Tessera in Android's digital assistant picker (RoleManager ROLE_ASSISTANT).
+                 Without ACTION_ASSIST the system omits the app no matter what Setup offers. -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <!-- An agent's destructive call waiting on the user, full screen over any app. Its own

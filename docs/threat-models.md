@@ -246,7 +246,10 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   recognition service and microphone permission, the Notification access grant, Display over other apps,
   displays, phantom-process killer) and never grant a permission themselves; Setup's card only deep-links to
   the system settings pages (`ACTION_NOTIFICATION_LISTENER_SETTINGS`,
-  `ACTION_MANAGE_OVERLAY_PERMISSION`). Guest-side checks run one fixed Python script (`GUEST_DOCTOR`) inside
+  `ACTION_MANAGE_OVERLAY_PERMISSION`), and Setup's Digital assistant row only opens the system
+  picker (`ACTION_VOICE_INPUT_SETTINGS`, or `ACTION_MANAGE_DEFAULT_APPS_SETTINGS` when the OEM
+  lacks it) where the user selects Tessera (the manifest's `ACTION_ASSIST` filter is what makes
+  Tessera eligible for that list). Guest-side checks run one fixed Python script (`GUEST_DOCTOR`) inside
   a one-shot shell and read `/run/tessera`, the generated skill revision, the browser helper, tool binaries and
   harness configs; repair (`GUEST_PACKAGES`, then `GUEST_REPAIR`) runs fixed commands, installs only
   `xdotool` and `nodejs` as root when `packages=true` (Chromium is only installed by the destructive,
@@ -415,9 +418,13 @@ app-private files.
 
 Exported:
 
-- `MainActivity` (launcher entry). `LAUNCH_APP` and `SHOW_SESSION` are accepted only from Tessera's
+- `MainActivity` (launcher entry, plus `ASSIST`/`DEFAULT` intent filter that qualifies Tessera for
+  `RoleManager.ROLE_ASSISTANT`; selecting the role only happens in Android's system picker,
+  opened by Setup's Digital assistant row through `ACTION_VOICE_INPUT_SETTINGS` or the Default
+  apps fallback — the app never requests `ROLE_ASSISTANT` directly, which Android 11+ rejects).
+  `LAUNCH_APP` and `SHOW_SESSION` are accepted only from Tessera's
   own uid/package (`getLaunchedFromUid`/`getLaunchedFromPackage`), since widgets and shortcuts
-  create them.
+  create them. An external `ACTION_ASSIST` only opens the launcher, whose launch extras are ignored.
 - `OpenInLinux` alias (`VIEW` content/*, `VIEW` http/https browsable, `SEND`/`SEND_MULTIPLE`).
   Only the shared-file pipeline (`SharedIn`) consumes it; content URIs are read through the
   grant, never persisted.

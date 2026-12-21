@@ -50,7 +50,10 @@ Modules, in dependency order (`:app` depends on all of them):
   reconnect compares the new `hello` fingerprint (revision, instructions, resources) and sends
   MCP `notifications/tools/list_changed` when it moves, so running harnesses reload tools
   without a manual update; new sessions pick up instructions. Setup's Permissions card includes
-  Microphone, Notification access, Display over other apps, storage and Bluetooth.
+  Microphone, Notification access, Display over other apps, storage and Bluetooth. `MainActivity`
+  also handles `ACTION_ASSIST` so Android's `ROLE_ASSISTANT` picker lists Tessera, and Setup's
+  Digital assistant row opens the system picker (`ACTION_VOICE_INPUT_SETTINGS`, falling back to
+  `ACTION_MANAGE_DEFAULT_APPS_SETTINGS`) because Android 11+ rejects direct role requests.
 - `app/src/main/java/com/daryan/tessera/` — the launcher itself: `ui/` (the shared
   UI kit in `ui/Icons.kt` and `ui/common/`), `MainActivity`,
   `X11Window`, `LauncherViewModel`, `LauncherContainer` (the composition root that
