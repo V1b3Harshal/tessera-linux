@@ -36,7 +36,7 @@ internal fun registerAgentSetupTools(bridge: AgentBridge) {
     add(
         "tessera.doctor",
         "Check the whole setup",
-        "Checks the bridge socket and shim, that /run/tessera is visible inside Linux, the display registry, xdotool, the opencode and hermes MCP entries, the opencode service record, and Android's phantom-process killer. Every failed check carries the fix, and tessera.repair applies them. Run this first when an agent or a display misbehaves.",
+        "Checks the bridge socket, shim, token and revision; the phone profile and unavailable tools; voice text-to-speech engines, speech recognition and microphone permission; notification access; Display over other apps; inside Linux /run/tessera, xdotool, Node.js, Chromium, the browser helper, the generated skill and AGENTS.md note, the opencode and hermes MCP entries, the camoufox wrapper and the opencode service record; displays; and Android's phantom-process killer. Every failed check carries the fix, and tessera.repair applies them. Run this first when an agent, page, voice tool, automation rule or display misbehaves.",
         objectSchema(JSONObject()),
         readOnly = true,
     ) { _, _ ->
@@ -46,10 +46,10 @@ internal fun registerAgentSetupTools(bridge: AgentBridge) {
     add(
         "tessera.repair",
         "Repair the setup",
-        "Re-applies everything tessera.doctor checks: reinstalls the bridge shim and token, removes stale display and opencode service records, reconciles the tessera MCP entry in opencode and hermes, updates the camoufox wrapper to use display ids, and optionally installs xdotool and disables Android's phantom-process killer. Idempotent: running it twice changes nothing the second time.",
+        "Re-applies everything tessera.doctor checks: reinstalls the bridge shim and token, removes stale display and opencode service records, refreshes the generated skill and AGENTS.md note offline, reconciles the tessera MCP entry in opencode and hermes, updates the camoufox wrapper to use display ids, and with packages=true installs missing guest packages (xdotool and Node.js). Chromium is never installed here: browser.install adds it with approval. system=true disables Android's phantom-process killer. Idempotent: running it twice changes nothing the second time.",
         objectSchema(
             JSONObject()
-                .put("packages", booleanProperty("Install missing guest packages (xdotool for display.input).", false))
+                .put("packages", booleanProperty("Install missing guest packages (xdotool for display.input, nodejs for the browser helper).", false))
                 .put("system", booleanProperty("Change Android settings that kill long-running services (needs root).", false)),
         ),
     ) { args, _ ->
@@ -63,7 +63,7 @@ internal fun registerAgentSetupTools(bridge: AgentBridge) {
     add(
         "tessera.update_mcp",
         "Refresh the MCP wiring",
-        "Updates the harness side of the bridge from this build, offline: rewrites the shim, token and revision, runs `tessera-mcp install --force` inside Linux to regenerate the skill and AGENTS.md note, and reconciles the opencode and hermes entries. Nothing is downloaded. Reconnect the harness afterwards to pick up the new tool list.",
+        "Updates the harness side of the bridge from this build, offline: rewrites the shim, token, revision and browser helper, runs `tessera-mcp install --force` inside Linux to regenerate the skill and AGENTS.md note, and reconciles the opencode and hermes entries. Nothing is downloaded. Reconnect the harness afterwards to pick up the new tool list.",
         objectSchema(JSONObject()),
     ) { _, _ ->
         val report = AgentDoctor.repair(bridge = bridge, packages = false, system = false)

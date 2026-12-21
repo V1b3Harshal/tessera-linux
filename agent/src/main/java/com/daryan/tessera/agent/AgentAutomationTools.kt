@@ -216,7 +216,7 @@ internal class NotificationEventLog(private val capacity: Int = AUTOMATION_MAX_E
 }
 
 /** True when the user granted Tessera notification access in Android settings. */
-internal fun notificationListenerGranted(context: Context): Boolean {
+fun notificationListenerGranted(context: Context): Boolean {
     val component = ComponentName(context, NotificationRulesService::class.java)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager

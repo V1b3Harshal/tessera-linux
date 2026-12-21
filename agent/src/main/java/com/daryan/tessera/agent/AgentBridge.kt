@@ -14,6 +14,7 @@ import com.daryan.tessera.container.AgentToken
 import com.daryan.tessera.container.ContainerHost
 import com.daryan.tessera.container.ContainerPaths
 import com.daryan.tessera.container.HostProbe
+import com.daryan.tessera.container.Session
 import com.daryan.tessera.core.PermissionManifest
 import com.daryan.tessera.container.Privilege
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +23,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -137,15 +140,48 @@ class AgentBridge(
         return backend to (mode() != BackendMode.PROOT)
     }
 
+    private val guestLock = Mutex()
+
     /**
      * One script in a one-shot guest shell, at the backend the launcher chose. The setup tools and
      * the launcher's Health check both run their guest-side checks through here.
+     *
+     * The shell gets the session's own bridge credential at /run/tessera-session/token while it
+     * runs (so `tessera-mcp install` can fetch the live tool list instead of writing a blank
+     * skill), and the token is removed as soon as the shell exits. Calls are serialised so two
+     * shells never share the setup session.
      */
-    suspend fun guest(script: String): com.daryan.tessera.container.GuestShell.Result {
+    suspend fun guest(script: String): com.daryan.tessera.container.GuestShell.Result = guestLock.withLock {
         val (b, root) = backend()
-        return com.daryan.tessera.container.GuestShell.startOneShot(
-            b, container.paths, "setup", root = root, network = true,
-        ).use { it.run(script) }
+        val session = Session(id = "setup")
+        val token = container.paths.prepareAgentSession(session)
+        try {
+            com.daryan.tessera.container.GuestShell.startOneShot(
+                b, container.paths, session.id, root = root, network = true,
+            ).use { it.run(script) }
+        } finally {
+            runCatching { token.deleteRecursively() }
+            runCatching { container.paths.deleteSessionCache(session) }
+        }
+    }
+
+    /**
+     * First launch after an install or update: refresh the generated skill and AGENTS.md note
+     * inside the guest without waiting for a login shell, on either backend. When the guest is
+     * already at this build's revision the host marker skips the shell entirely; a deleted skill
+     * is still caught by the login hook in profile.d. The install is local and offline.
+     */
+    private suspend fun ensureGuestSkill() {
+        val key = "${backendMode.name}:${registry.revision()}"
+        val marker = File(dir, "skill-revision")
+        if (runCatching { marker.readText().trim() }.getOrNull() == key) return
+        val result = guest(guestSkillRefresh(context.applicationInfo.uid))
+        if (result.ok) {
+            runCatching {
+                marker.parentFile?.mkdirs()
+                marker.writeText(key + "\n")
+            }
+        }
     }
 
     fun start() {
@@ -184,6 +220,7 @@ class AgentBridge(
                 runCatching { profile.ensureFresh() }
                 if (unavailableTools().keys != before) toolsChanged()
             }
+            scope.launch { runCatching { ensureGuestSkill() } }
         }
         Log.i(TAG, "agent bridge on ${socketFile.absolutePath}, ${registry.size} tools, revision ${registry.revision()}")
     }
@@ -444,6 +481,28 @@ class AgentBridge(
             File(guestDir, "revision").writeText(registry.revision())
         }.onFailure { Log.w(TAG, "couldn't install $SHIM", it) }
     }
+
+    /**
+     * First launch after an install or update: refresh the generated skill and AGENTS.md note
+     * inside the guest as the app's own uid (never root-owned), on either backend. When the
+     * guest is already at this build's revision the host marker skips the shell entirely; a
+     * deleted skill is still caught by the login hook in profile.d. Local and offline.
+     */
+    private fun guestSkillRefresh(appUid: Int) = """
+        TARGET=/home/user
+        [ -d "${'$'}TARGET" ] || TARGET="${'$'}HOME"
+        [ -x /run/tessera/tessera-mcp ] || exit 1
+        command -v python3 >/dev/null 2>&1 || exit 1
+        if [ "$(cat /run/tessera/revision 2>/dev/null)" = "$(cat "${'$'}TARGET/.tessera/revision" 2>/dev/null)" ] && [ -f "${'$'}TARGET/.agents/skills/tessera/SKILL.md" ]; then
+          exit 0
+        fi
+        RUN="python3"
+        if [ "$(id -u)" = 0 ] && [ "$appUid" != 0 ] && command -v setpriv >/dev/null 2>&1; then
+          if [ "$(stat -c %u "${'$'}TARGET" 2>/dev/null)" != "$appUid" ]; then chown -R "$appUid:$appUid" "${'$'}TARGET" 2>/dev/null || true; fi
+          RUN="setpriv --reuid=$appUid --regid=$appUid --clear-groups python3"
+        fi
+        exec env HOME="${'$'}TARGET" ${'$'}RUN /run/tessera/tessera-mcp install --quiet >/dev/null 2>&1
+    """.trimIndent()
 
     /** Re-applies the files the guest runs; [registerAgentSetupTools]' repair calls this. */
     fun repairFiles() {

@@ -241,6 +241,24 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   plus `saveShot` scaling (240–2400 px, default 1280). The persistent Chromium profile
   (`/run/tessera/browser-profile`) keeps cookies/logins across restarts and stays inside the
   app-private guest folder; no cleanup tool deletes it.
+- Setup diagnostics and repair (`tessera.doctor`, `tessera.repair`, `AgentDoctor.kt`, Setup's Permissions card):
+  app-side checks read only local state (bridge shim/token/revision/socket, native libraries, voice engine,
+  recognition service and microphone permission, the Notification access grant, Display over other apps,
+  displays, phantom-process killer) and never grant a permission themselves; Setup's card only deep-links to
+  the system settings pages (`ACTION_NOTIFICATION_LISTENER_SETTINGS`,
+  `ACTION_MANAGE_OVERLAY_PERMISSION`). Guest-side checks run one fixed Python script (`GUEST_DOCTOR`) inside
+  a one-shot shell and read `/run/tessera`, the generated skill revision, the browser helper, tool binaries and
+  harness configs; repair (`GUEST_PACKAGES`, then `GUEST_REPAIR`) runs fixed commands, installs only
+  `xdotool` and `nodejs` as root when `packages=true` (Chromium is only installed by the destructive,
+  user-approved `browser.install`), rewrites the shim/token/revision and managed config entries as the
+  app's own uid (never root-owned), and runs the local offline `tessera-mcp install --force` to refresh
+  the generated skill and AGENTS.md note. One-shot setup shells receive a fresh `setup` session token at
+  `/run/tessera-session/token` only while they run (calls serialised, token and session cache removed on
+  exit), so `tessera-mcp install` can read the live tool list. First start also refreshes the skill in
+  `/home/user` as the app's uid on either backend when the revision moved (host marker
+  `files/agent/skill-revision`, dropping from root via `setpriv` in chroot after matching the user-mode
+  ownership), and a login shell runs the same offline install when the revision is behind or SKILL.md
+  is missing. Nothing in doctor/repair grants an Android permission or sends data off the phone.
 
 ## 8. Archives, rootfs, store, backups
 
@@ -378,7 +396,7 @@ Verified findings and required fixes:
 |---|---|---|
 | Agent bridge token | `files/agent/token` (global, shim), `files/agent-sessions/<id>/token` (per launch) | Rotated per launch; per-session file mounted only into its session; constant-time compare |
 | Agent tool permissions | `files/agent/agent-permissions.json` | Host-only; no guest mount |
-| User instructions / `skill.md` | `files/agent/` | Host-only; copied by repair into the guest on purpose |
+| User instructions / `skill.md` | `files/agent/` | Host-only source; generated skill and AGENTS.md note copied into the guest on purpose (repair, first start, login) |
 | Web UI basic-auth username/password | App manifest (`WebUi`), authored by the user | Stored in the app's manifest JSON; shown in UI; never logged |
 | Signing key | `keystore.properties` / `TESSERA_KEYSTORE*` env, outside the repo | Never in APK; release build fails if absent |
 | Rootfs layer digest | Cache filename + registry metadata | Verified on every read (SHA-256) before extraction |

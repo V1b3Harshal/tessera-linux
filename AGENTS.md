@@ -33,8 +33,22 @@ Modules, in dependency order (`:app` depends on all of them):
   the listener in `AgentAutomationTools.kt`, optional guest browser tools in `AgentBrowserTools.kt`
   backed by `BrowserServer.kt`), setup tools
   (`AgentSetupTools.kt`: `tessera.doctor`, `tessera.repair`, `tessera.capabilities`),
-  prompts (`AgentPrompts.kt`), JSON-RPC/socket bridge (`AgentBridge.kt`); talks to the
-  rest through `ContainerHost`.
+  health checks and guest repair scripts (`AgentDoctor.kt`), prompts (`AgentPrompts.kt`),
+  JSON-RPC/socket bridge (`AgentBridge.kt`); talks to the rest through `ContainerHost`.
+- Agent setup flow: `AgentDoctor.kt` runs app-side checks (bridge files, socket and revision,
+  voice TTS/recognition/microphone, Notification access, Display over other apps, displays,
+  phantom-process killer) plus one guest script (`GUEST_DOCTOR`) for `/run/tessera`, xdotool,
+  Node.js, Chromium, the browser helper, the generated skill/AGENTS.md sync and harness configs.
+  `tessera.repair` rewrites the shim/token/revision, installs `xdotool` and `nodejs` only with
+  `packages=true` (Chromium stays `browser.install`), runs `tessera-mcp install --force` as the
+  app's uid (never root-owned) and reconciles opencode/hermes. One-shot setup shells get a
+  fresh `setup` session token only while running (removed on exit, calls serialised) so install
+  sees the live tool list. On app start `AgentBridge.ensureGuestSkill` refreshes `/home/user`'s
+  skill as the app's uid for either backend when the revision moved (host marker
+  `files/agent/skill-revision`); login shells also run the same offline install from
+  `10-tessera-agent` written by `ProotBackend.ensureGuestPath` and `chroot/enter.sh`. Setup's
+  Permissions card includes Microphone, Notification access, Display over other apps, storage
+  and Bluetooth.
 - `app/src/main/java/com/daryan/tessera/` — the launcher itself: `ui/` (the shared
   UI kit in `ui/Icons.kt` and `ui/common/`), `MainActivity`,
   `X11Window`, `LauncherViewModel`, `LauncherContainer` (the composition root that
@@ -80,7 +94,10 @@ adb shell am start -n com.daryan.tessera/.MainActivity
 ```
 
 Settings → Health check shows the same answers `tessera.doctor` gives, with a Repair button
-(`AgentDoctor` in `agent/AgentDoctor.kt` is the one implementation both call).
+(`AgentDoctor` in `agent/AgentDoctor.kt` is the one implementation both call). It covers the
+bridge, guest tools (xdotool, Node.js, Chromium, browser helper), skill sync, harness entries,
+displays, voice engines/microphone, Notification access, Display over other apps and the
+phantom-process killer.
 
 Then drive the bridge directly instead of the UI. The app exposes a Unix socket
 and gives every launch its own token (S0-1: no shared credential):

@@ -309,14 +309,26 @@ private fun AndroidPermissionsCard() {
     val storage = com.daryan.tessera.files.StorageAccess.readable(context)
     val microphone = granted(Manifest.permission.RECORD_AUDIO)
     val bluetooth = granted(Manifest.permission.BLUETOOTH) || granted("android.permission.BLUETOOTH_CONNECT")
+    val notifications = com.daryan.tessera.agent.notificationListenerGranted(context)
+    val overlay = Settings.canDrawOverlays(context)
     // revision is read so a grant, or a return from Settings, redraws the ticks.
-    val rows = remember(revision, storage, microphone, bluetooth) {
+    val rows = remember(revision, storage, microphone, bluetooth, notifications, overlay) {
         listOf(
             PermissionRowState("Files and media", "Read and write the phone's shared storage", storage) {
                 ask.launch(com.daryan.tessera.files.StorageAccess.all())
             },
-            PermissionRowState("Microphone", "For Linux apps that record sound", microphone) {
+            PermissionRowState("Microphone", "For Linux apps that record sound and voice.listen", microphone) {
                 ask.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            },
+            PermissionRowState("Notification access", "For notification automation rules and assistant prompts", notifications) {
+                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            },
+            PermissionRowState("Display over other apps", "For assistant.point_out marks over the current app", overlay) {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                }.onFailure {
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                }
             },
             PermissionRowState("Bluetooth", "For the trackpad's Bluetooth keyboard and mouse", bluetooth) {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
@@ -755,7 +767,11 @@ private fun AgentConnectCard() {
                 copied = true
             }) { Text(if (copied) "Copied" else "Copy command") }
             Text(
-                "The server gets its tools, instructions and skill from Tessera over a socket. While " +
+                "The server gets its tools, instructions and skill from Tessera over a socket. The " +
+                    "generated skill at ~/.agents/skills/tessera/SKILL.md and an AGENTS.md note are " +
+                    "installed automatically on first launch and refreshed when Tessera updates. " +
+                    "Voice, notification automation, overlay marks and the optional guest browser " +
+                    "need the grants and packages shown under Permissions and Health check. While " +
                     "MCP is on, the socket and its credential are reachable from inside the Linux " +
                     "container: treat any Linux app as able to call Tessera's tools. Destructive " +
                     "calls ask you first unless you allowed them. MCP is a standard, so every " +

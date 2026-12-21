@@ -3,6 +3,9 @@
 
 package com.daryan.tessera.agent
 
+import android.Manifest
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.provider.Settings
 import com.daryan.tessera.container.ContainerPaths
 import com.daryan.tessera.container.ContainerService
@@ -167,6 +170,64 @@ object AgentDoctor {
             "Turn it on in Setup if a harness outside Tessera should reach these tools",
             warn = true,
         )
+        // The optional phone layers: a missing prerequisite is a warning with its own fix.
+        val voice = runCatching { bridge.voice.status() }.getOrNull()
+        val ttsEngines = voice?.optJSONArray("ttsEngines")?.length() ?: 0
+        val defaultTts = voice?.optString("defaultTtsEngine").orEmpty()
+        check(
+            "voice.tts", "Text-to-speech engine",
+            ttsEngines > 0,
+            when {
+                voice == null -> "could not read voice status"
+                ttsEngines == 0 -> "no engine installed"
+                else -> "$ttsEngines engine(s), default=${defaultTts.ifBlank { "system" }}"
+            },
+            "Install a text-to-speech engine or choose one in Android Settings > Accessibility > Text-to-speech output",
+            warn = true,
+        )
+        val recognition = voice?.optBoolean("recognitionAvailable") == true
+        val recognizers = voice?.optJSONArray("recognitionServices")?.length() ?: 0
+        check(
+            "voice.recognition", "Speech recognition",
+            recognition && recognizers > 0,
+            when {
+                voice == null -> "could not read voice status"
+                !recognition -> "no recognition service available"
+                else -> "$recognizers service(s), ${voice.optString("recognitionService").ifBlank { "default" }}"
+            },
+            "Install a speech recognition service and enable it in Android Settings > Language & input > Voice input",
+            warn = true,
+        )
+        val microphone = bridge.context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        check(
+            "voice.microphone", "Microphone permission",
+            microphone,
+            if (microphone) "granted (voice.listen and Linux recording apps)"
+            else "not granted (voice.listen fails; Linux recording apps are silent)",
+            "Grant Microphone in Setup > Permissions",
+            warn = true,
+        )
+        val notifications = runCatching { notificationListenerGranted(bridge.context) }.getOrDefault(false)
+        val listenerComponent = ComponentName(bridge.context, NotificationRulesService::class.java).flattenToString()
+        check(
+            "android.notifications", "Notification access",
+            notifications,
+            if (notifications) "granted (automation rules receive notifications while MCP is on)"
+            else "not granted (notification automation receives nothing)",
+            "Grant Notification access in Setup > Permissions or Android Settings > Notification access, " +
+                "or run: adb shell cmd notification allow_listener $listenerComponent",
+            warn = true,
+        )
+        val overlay = Settings.canDrawOverlays(bridge.context)
+        check(
+            "android.overlay", "Display over other apps",
+            overlay,
+            if (overlay) "granted (assistant.point_out can draw marks)"
+            else "not granted (assistant.point_out cannot draw marks)",
+            "Grant Display over other apps in Setup > Permissions or Android Settings > Apps > Tessera > Display over other apps",
+            warn = true,
+        )
         // A GUI app that stopped printing may be hung, not busy: its heartbeat only moves with output.
         val stuck = bridge.container.diagnostics.hungSessions(System.currentTimeMillis(), 5 * 60_000)
         check(
@@ -223,6 +284,44 @@ object AgentDoctor {
                 if (report.optBoolean("xdotool")) "installed" else "not installed",
                 "tessera.repair with packages=true",
                 warn = true,
+            )
+            check(
+                "guest.node", "Node.js (browser helper)",
+                report.optBoolean("node"),
+                if (report.optBoolean("node")) "installed" else "not installed",
+                "tessera.repair with packages=true",
+                warn = true,
+            )
+            check(
+                "guest.browserHelper", "Browser helper",
+                report.optBoolean("browserHelper"),
+                if (report.optBoolean("browserHelper")) "present at /run/tessera/browser-bridge.mjs"
+                else "missing from /run/tessera",
+                "tessera.repair",
+            )
+            check(
+                "guest.chromium", "Chromium (guest browser)",
+                report.optBoolean("chromium"),
+                if (report.optBoolean("chromium")) "installed" else "not installed (optional; browser.install adds it)",
+                "browser.install",
+                warn = true,
+            )
+            val skillInfo = report.optJSONObject("skill") ?: JSONObject()
+            val skillRecorded = skillInfo.optString("revision")
+            val skillCurrent = skillInfo.optString("current")
+            val skillOk = skillInfo.optBoolean("exists") && skillInfo.optBoolean("agents") &&
+                (skillCurrent.isEmpty() || skillRecorded == skillCurrent)
+            check(
+                "harness.skill", "Agent skill and AGENTS.md",
+                skillOk,
+                when {
+                    !skillInfo.optBoolean("exists") -> "~/.agents/skills/tessera/SKILL.md missing"
+                    !skillInfo.optBoolean("agents") -> "AGENTS.md note missing"
+                    skillCurrent.isNotEmpty() && skillRecorded != skillCurrent ->
+                        "skill revision ${skillRecorded.ifBlank { "none" }} != $skillCurrent"
+                    else -> "installed at revision ${skillRecorded.ifBlank { skillCurrent.ifBlank { "unknown" } }}"
+                },
+                "tessera.repair",
             )
             val opencode = report.optJSONObject("opencode") ?: JSONObject()
             check(
@@ -325,9 +424,24 @@ object AgentDoctor {
             if (stale.isNotEmpty()) ok("ended ${stale.size} stale display(s)")
         }.onFailure { err("display records", it) }
 
+        // Packages first as the shell's own identity (root in chroot), then the config work as
+        // the app's uid so every file under /home/user stays the user's to edit.
+        if (packages) {
+            val report = guestJson(guest(GUEST_PACKAGES).text)
+            if (report == null) {
+                err("guest packages", IllegalStateException("no answer"))
+            } else {
+                report.optJSONArray("done")?.let { array ->
+                    for (i in 0 until array.length()) ok(array.optString(i))
+                }
+                report.optJSONArray("errors")?.let { array ->
+                    for (i in 0 until array.length()) errors.put(array.optString(i))
+                }
+            }
+        }
+
         // The guest does the rest where it can see its own files.
-        val script = GUEST_REPAIR
-            .replace("\$PACKAGES", if (packages) "True" else "False")
+        val script = guestRepair(bridge.context.applicationInfo.uid)
         val result = guest(script)
         val report = guestJson(result.text)
         if (report == null) {
@@ -412,6 +526,10 @@ object AgentDoctor {
 
         hermes_text = read(HOME + "/.hermes/config.yaml") or ""
         camoufox_text = read(HOME + "/.local/lib/camoufox-mcp/server.mjs") or ""
+        skill_text = read(HOME + "/.agents/skills/tessera/SKILL.md") or ""
+        agents_text = read(HOME + "/AGENTS.md") or ""
+        current_revision = (read("/run/tessera/revision") or "").strip()
+        skill_revision = (read(HOME + "/.tessera/revision") or "").strip()
         service = load(HOME + "/.local/state/opencode/service.json")
         pid = service.get("pid") if isinstance(service, dict) else 0
         alive = False
@@ -427,6 +545,15 @@ object AgentDoctor {
         print(json.dumps({
             "bridge": os.access("/run/tessera/tessera-mcp", os.X_OK),
             "xdotool": shutil.which("xdotool") is not None,
+            "node": shutil.which("node") is not None,
+            "chromium": shutil.which("chromium") is not None,
+            "browserHelper": os.path.isfile("/run/tessera/browser-bridge.mjs"),
+            "skill": {
+                "exists": bool(skill_text.strip()),
+                "agents": "# tessera:begin" in agents_text,
+                "revision": skill_revision,
+                "current": current_revision,
+            },
             "opencode": {
                 "exists": opencode is not None,
                 "valid": isinstance(opencode, dict),
@@ -451,12 +578,44 @@ object AgentDoctor {
         TESSERA_PY
     """.trimIndent()
 
-    private val GUEST_REPAIR = """
+    private val GUEST_PACKAGES = """
         python3 - <<'TESSERA_PY'
         import json, os, shutil, subprocess
 
+        done = []
+        errors = []
+        missing = []
+        if shutil.which("xdotool") is None:
+            missing.append("xdotool")
+        if shutil.which("node") is None:
+            missing.append("nodejs")
+        if missing:
+            try:
+                env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+                subprocess.run(["apt-get", "update", "-qq"], check=True, env=env, timeout=300,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(["apt-get", "install", "-y", "-qq"] + missing, check=True, env=env, timeout=300,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for package in missing:
+                    done.append("installed %s" % package)
+            except Exception as error:
+                errors.append("packages: %s" % error)
+
+        print(json.dumps({"done": done, "errors": errors}))
+        TESSERA_PY
+    """.trimIndent()
+
+    private fun guestRepair(appUid: Int) = """
+        TARGET_UID=$appUid
+        RUN="python3"
+        if [ "$(id -u)" = 0 ] && [ "${'$'}TARGET_UID" != 0 ] && command -v setpriv >/dev/null 2>&1; then
+          if [ "$(stat -c %u /home/user 2>/dev/null)" != "${'$'}TARGET_UID" ]; then chown -R "${'$'}TARGET_UID:${'$'}TARGET_UID" /home/user 2>/dev/null || true; fi
+          RUN="setpriv --reuid=$appUid --regid=$appUid --clear-groups python3"
+        fi
+        exec env HOME=/home/user ${'$'}RUN - <<'TESSERA_PY'
+        import json, os, shutil, subprocess
+
         HOME = "/home/user"
-        PACKAGES = ${'$'}PACKAGES
         done = []
         errors = []
 
@@ -606,17 +765,6 @@ object AgentDoctor {
                     done.append("removed a stale opencode service record")
         except Exception as error:
             errors.append("opencode service record: %s" % error)
-
-        if PACKAGES and shutil.which("xdotool") is None:
-            try:
-                env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
-                subprocess.run(["apt-get", "update", "-qq"], check=True, env=env, timeout=300,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                subprocess.run(["apt-get", "install", "-y", "-qq", "xdotool"], check=True, env=env, timeout=300,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                done.append("installed xdotool")
-            except Exception as error:
-                errors.append("xdotool: %s" % error)
 
         print(json.dumps({"done": done, "errors": errors}))
         TESSERA_PY

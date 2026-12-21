@@ -22,6 +22,26 @@ class AgentPromptsTest {
         assertTrue("device.profile" in setup)
         assertTrue("apps.mcpfy" in setup)
         assertTrue("/run/tessera/tessera-mcp" in setup)
+        assertTrue("voice.status" in setup)
+        assertTrue("automation.status" in setup)
+        assertTrue("browser.status" in setup)
+        assertTrue("assistant.ask" in setup)
+        assertTrue("Node.js" in setup)
+        assertTrue("Chromium" in setup)
+        assertTrue("~/.agents/skills/tessera/SKILL.md" in setup)
+    }
+
+    @Test fun `the repair prompt names every layer's checks and fixes`() {
+        val text = AgentPrompts.all().first { it.name == "fix-my-setup" }.text(emptyMap())
+        for (check in listOf(
+            "harness.skill", "guest.node", "guest.chromium", "voice.tts", "voice.recognition",
+            "voice.microphone", "android.notifications", "android.overlay",
+        )) {
+            assertTrue(check in text)
+        }
+        assertTrue("browser.install" in text)
+        assertTrue("packages=true" in text)
+        assertTrue("Setup > Permissions" in text)
     }
 
     @Test fun `app card prompt names the package and capability-card verbs`() {
