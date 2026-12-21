@@ -28,7 +28,8 @@ Modules, in dependency order (`:app` depends on all of them):
   `/tmp/opencode`; `--fetch` updates them; `--check` exits non-zero when stale).
   `CompanionCatalog`, `ShizukuNext`, `ShellApp` and `DisplayViewer` read it.
 - `agent/` — MCP server tools (`AgentTools.kt`, companion tools in
-  `AgentCompanionTools.kt`, phone content tools in `AgentPhoneTools.kt`), setup tools
+  `AgentCompanionTools.kt`, phone content tools in `AgentPhoneTools.kt`, assistant handoff tools in
+  `AgentAssistantTools.kt`), setup tools
   (`AgentSetupTools.kt`: `tessera.doctor`, `tessera.repair`, `tessera.capabilities`),
   prompts (`AgentPrompts.kt`), JSON-RPC/socket bridge (`AgentBridge.kt`); talks to the
   rest through `ContainerHost`.

@@ -21,6 +21,8 @@
     <!-- Only requested when an app's manifest grants a folder under /storage. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <!-- assistant.point_out draws marks over the live app; the user grants Display over other apps. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- Shizuku: a way to run as root or adb's shell when su isn't available (Privilege). -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
@@ -90,6 +92,15 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@style/Theme.Tessera"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
+
+        <!-- An agent's question or confirmation, translucent over whatever app the user was in. -->
+        <activity
+            android:name=".AssistantPromptActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.Tessera.Prompt"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
 

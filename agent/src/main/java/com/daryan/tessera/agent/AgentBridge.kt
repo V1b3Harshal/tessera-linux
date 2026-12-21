@@ -84,6 +84,12 @@ class AgentBridge(
      */
     val approvals = AgentApprovals(context, container, permissions)
 
+    /** Agent questions and confirmations waiting on the user, shown by AssistantPromptActivity. */
+    val assistantPrompts = AssistantPrompts(context)
+
+    /** point_out marks drawn over the live screen without blocking touches. */
+    internal val assistantOverlay = AssistantOverlay(context)
+
     /**
      * Launches an app with the UI's full pipeline (drives, USB). The view model sets
      * it while it exists; the fallback below handles the common PRoot and chroot cases.
@@ -154,6 +160,7 @@ class AgentBridge(
         registerCommsTools(this)
         registerAppTools(this)
         registerPhoneTools(this)
+        registerAssistantTools(this)
         copyShim()
         recordChangelog()
         startServer()
@@ -180,6 +187,8 @@ class AgentBridge(
         clients.forEach { it.close() }
         clients.clear()
         socketFile.delete()
+        assistantPrompts.cancelAll()
+        assistantOverlay.clear()
     }
 
     /** Tools the profile says this phone cannot run right now, with the reason and fix. */

@@ -249,7 +249,7 @@ internal class UiController(private val shell: PrivilegedShell, private val cont
 
     private fun snapshotKey(): String = "live"
 
-    suspend fun dumpHierarchy(maxNodes: Int = 1_000): UiHierarchy {
+    suspend fun dumpHierarchy(maxNodes: Int = 1_000, timeoutMs: Long = 30_000): UiHierarchy {
         // A per-call name keeps two overlapping dumps from reading each other's XML.
         val path = "/data/local/tmp/tessera-ui-${System.nanoTime()}.xml"
         val quoted = shellQuote(path)
@@ -264,7 +264,7 @@ internal class UiController(private val shell: PrivilegedShell, private val cont
             var text = ""
             for (attempt in 0 until 2) {
                 try {
-                    text = shell.exec(script, 30_000).out
+                    text = shell.exec(script, timeoutMs).out
                     failure = null
                     break
                 } catch (e: kotlinx.coroutines.CancellationException) {

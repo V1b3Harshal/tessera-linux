@@ -179,6 +179,15 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   `phone.dial`, `phone.calendar.add`, `phone.alarm.set`, `phone.timer.set`) is `destructive=true`
   with an explicit approval prompt and goes through Tessera's approval path. `phone.sms.compose`
   only opens the composer and never sends; `phone.dial` only calls with `call=true`.
+- Assistant handoff (`assistant.*`, `AgentAssistantTools.kt`): `assistant.ask` and `assistant.confirm` queue a
+  prompt in the app process and show `AssistantPromptActivity` (not exported) over the current app; answers are
+  bounded (2–4 options, text ≤1000, timeout 5–600 s) and released only to the waiting call. `assistant.notify`
+  posts an auto-cancel notification. `assistant.point_out` draws a `TYPE_APPLICATION_OVERLAY` window with
+  `FLAG_NOT_TOUCHABLE`, so marks never intercept touches; it requires the Display over other apps appop (attempted
+  once through `PrivilegedShell`, otherwise the tool fails closed and names the fix). Refs resolve only against the
+  last `device.ui dump`; `wait=true` polls the hierarchy within the bounded 1–60 s window and clears the overlay in
+  a `finally` block. The assistant tools are `destructive=false` because they do not change phone state; approval
+  for real changes stays in Tessera's own destructive-tool prompt.
 - Accepted residual risk: the service runs with the privileges Shizuku granted (root or adb shell);
   a compromised app process can already ask `PrivilegedService.exec` for the same authority. The
   virtual display and screen capture surfaces add no authority beyond what the bound app already
@@ -346,7 +355,7 @@ Exported:
 - `ShizukuProvider` (library component) guarded by `INTERACT_ACROSS_USERS_FULL`; it only delivers
   the binder.
 
-Not exported: `ApprovalActivity`, `X11Window`, `TerminalActivity`, `ContainerService`,
+Not exported: `ApprovalActivity`, `AssistantPromptActivity`, `X11Window`, `TerminalActivity`, `ContainerService`,
 Widget `Pinned` receiver,
 FileProvider (grant-URI only), the accessibility service and VpnService if present.
 
