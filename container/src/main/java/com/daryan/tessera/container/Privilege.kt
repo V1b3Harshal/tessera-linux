@@ -227,7 +227,11 @@ object Privilege : PrivilegedExecutor {
         val display: Int,
         val component: String,
         val placed: Boolean,
+        val resumed: Boolean,
+        val resumedTask: Int,
+        val previousTop: String,
         val top: String,
+        val route: String,
         val display0Before: String,
         val display0After: String,
         val output: String,
@@ -236,6 +240,16 @@ object Privilege : PrivilegedExecutor {
     data class VDisplayTree(val display: Int, val xml: String, val windows: Int, val waitedMs: Long)
 
     data class VDisplayText(val display: Int, val route: String, val length: Int)
+
+    data class VDisplayKey(val display: Int, val keyCode: Int, val route: String)
+
+    data class VDisplayClose(
+        val display: Int,
+        val packages: List<String>,
+        val stopped: Boolean,
+        val top: String,
+        val output: String,
+    )
 
     data class VDisplayShot(
         val display: Int,
@@ -308,7 +322,11 @@ object Privilege : PrivilegedExecutor {
                 display = bundle.getInt(VirtualDisplayHost.KEY_DISPLAY, display),
                 component = bundle.getString(VirtualDisplayHost.KEY_COMPONENT).orEmpty(),
                 placed = bundle.getBoolean(VirtualDisplayHost.KEY_PLACED, false),
+                resumed = bundle.getBoolean(VirtualDisplayHost.KEY_RESUMED, false),
+                resumedTask = bundle.getInt(VirtualDisplayHost.KEY_RESUMED_TASK, 0),
+                previousTop = bundle.getString(VirtualDisplayHost.KEY_PREVIOUS_TOP).orEmpty(),
                 top = bundle.getString(VirtualDisplayHost.KEY_TOP).orEmpty(),
+                route = bundle.getString(VirtualDisplayHost.KEY_ROUTE).orEmpty(),
                 display0Before = bundle.getString(VirtualDisplayHost.KEY_DISPLAY0_BEFORE).orEmpty(),
                 display0After = bundle.getString(VirtualDisplayHost.KEY_DISPLAY0_AFTER).orEmpty(),
                 output = bundle.getString(VirtualDisplayHost.KEY_OUTPUT).orEmpty(),
@@ -370,10 +388,33 @@ object Privilege : PrivilegedExecutor {
         }
     }
 
-    suspend fun vdisplayKey(context: Context, display: Int, keyCode: Int): BinderOutcome<Boolean> {
+    suspend fun vdisplayKey(context: Context, display: Int, keyCode: Int): BinderOutcome<VDisplayKey> {
         requireVirtualDisplay(display)
-        return vdisplayBundle(context, { it.vdisplayKey(display, keyCode) }) {
-            it.getBoolean(VirtualDisplayHost.KEY_DISPATCHED, false)
+        return vdisplayBundle(context, { it.vdisplayKey(display, keyCode) }) { bundle ->
+            VDisplayKey(
+                display = bundle.getInt(VirtualDisplayHost.KEY_DISPLAY, display),
+                keyCode = bundle.getInt(VirtualDisplayHost.KEY_KEY_CODE, keyCode),
+                route = bundle.getString(VirtualDisplayHost.KEY_ROUTE)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "IInputManager.injectInputEvent",
+            )
+        }
+    }
+
+    suspend fun vdisplayCloseApp(
+        context: Context,
+        display: Int,
+        packageName: String = "",
+    ): BinderOutcome<VDisplayClose> {
+        requireVirtualDisplay(display)
+        return vdisplayBundle(context, { it.vdisplayCloseApp(display, packageName) }) { bundle ->
+            VDisplayClose(
+                display = bundle.getInt(VirtualDisplayHost.KEY_DISPLAY, display),
+                packages = bundle.getStringArray(VirtualDisplayHost.KEY_PACKAGES).orEmpty().toList(),
+                stopped = bundle.getBoolean(VirtualDisplayHost.KEY_STOPPED, false),
+                top = bundle.getString(VirtualDisplayHost.KEY_TOP).orEmpty(),
+                output = bundle.getString(VirtualDisplayHost.KEY_OUTPUT).orEmpty(),
+            )
         }
     }
 
@@ -511,7 +552,7 @@ object Privilege : PrivilegedExecutor {
                 )
                     .daemon(false)
                     .processNameSuffix("privileged")
-                    .version(5)
+                    .version(6)
                     .debuggable(false)
                 args = serviceArgs
                 runCatching { Shizuku.bindUserService(serviceArgs, conn) }

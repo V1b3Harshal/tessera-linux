@@ -12,8 +12,9 @@ import java.io.File
 
 /** The fixed verbs `device.vdisplay` dispatches through. */
 internal val VDISPLAY_VERBS = listOf(
-    "create", "launch", "tree", "tap", "long_press", "swipe", "scroll", "text", "key", "press",
-    "wait", "wait_for", "find", "collect", "shot", "release", "list",
+    "create", "open", "launch", "tree", "tap", "long_press", "swipe", "scroll", "text", "key",
+    "back", "home", "press", "dismiss", "close_app", "stop", "wait", "wait_for", "find", "collect",
+    "shot", "release", "list",
 )
 
 /**
@@ -26,6 +27,16 @@ internal sealed interface VDisplayRequest {
 
     data class Create(val width: Int, val height: Int, val density: Int) : VDisplayRequest {
         override val verb = "create"
+    }
+
+    data class Open(
+        val display: Int?,
+        val component: String,
+        val width: Int,
+        val height: Int,
+        val density: Int,
+    ) : VDisplayRequest {
+        override val verb = "open"
     }
 
     data class Launch(val display: Int, val component: String) : VDisplayRequest {
@@ -42,7 +53,13 @@ internal sealed interface VDisplayRequest {
         override val verb = "tree"
     }
 
-    data class Tap(val display: Int, val selector: UiSelector, val x: Int?, val y: Int?) : VDisplayRequest {
+    data class Tap(
+        val display: Int,
+        val selector: UiSelector,
+        val x: Int?,
+        val y: Int?,
+        val confirm: Boolean = false,
+    ) : VDisplayRequest {
         override val verb = "tap"
     }
 
@@ -52,6 +69,7 @@ internal sealed interface VDisplayRequest {
         val x: Int?,
         val y: Int?,
         val durationMs: Int,
+        val confirm: Boolean = false,
     ) : VDisplayRequest {
         override val verb = "long_press"
     }
@@ -84,8 +102,24 @@ internal sealed interface VDisplayRequest {
         override val verb = "key"
     }
 
+    data class Back(val display: Int) : VDisplayRequest {
+        override val verb = "back"
+    }
+
+    data class Home(val display: Int) : VDisplayRequest {
+        override val verb = "home"
+    }
+
     data class Press(val display: Int, val name: String) : VDisplayRequest {
         override val verb = "press"
+    }
+
+    data class Dismiss(val display: Int) : VDisplayRequest {
+        override val verb = "dismiss"
+    }
+
+    data class CloseApp(val display: Int, val packageName: String?) : VDisplayRequest {
+        override val verb = "close_app"
     }
 
     data class Wait(
@@ -141,20 +175,86 @@ internal fun requireVDisplayId(args: JSONObject, key: String = "display"): Int {
     return id.toInt()
 }
 
+private fun parseCreateSize(args: JSONObject): Triple<Int, Int, Int> {
+    val width = args.optInt("width", 1080)
+    val height = args.optInt("height", 1920)
+    val density = args.optInt("density", 420)
+    if (width !in 240..2400) throw IllegalArgumentException("width must be 240 to 2400 pixels")
+    if (height !in 240..3840) throw IllegalArgumentException("height must be 240 to 3840 pixels")
+    if (density !in 120..640) throw IllegalArgumentException("density must be 120 to 640 dpi")
+    if (width.toLong() * height > 4_000_000L) {
+        throw IllegalArgumentException("width x height must stay within 4000000 pixels")
+    }
+    return Triple(width, height, density)
+}
+
+private val PACKAGE_NAME_PATTERN = Regex("""[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+""")
+
+/** Labels that look like payments or irreversible outcomes; tapping one needs `confirm=true`. */
+internal val RISKY_ACTION_PATTERN = Regex(
+    """(?i)(?:^|[^a-z0-9])(pay|payment|pay\s+now|buy|place\s+order|confirm|delete|cancel|retry\s+payment|make\s+payment|proceed\s+to\s+pay|checkout)(?:$|[^a-z0-9])""",
+)
+
+internal fun riskyActionLabel(labels: Iterable<String>): String? =
+    labels.asSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .firstOrNull { RISKY_ACTION_PATTERN.containsMatchIn(it) }
+
+private fun labelFields(node: UiNode): List<String> =
+    listOf(node.text, node.desc, node.resourceId).filter { it.isNotBlank() }
+
+private fun UiBounds.containsBounds(other: UiBounds): Boolean =
+    other.left >= left && other.top >= top && other.right <= right && other.bottom <= bottom
+
+/**
+ * Label that makes a tap risky. For a selector target, the node plus any node drawn inside its
+ * bounds (a button's child text often carries the label); for an x/y point, every node under the
+ * point, smallest first.
+ */
+internal fun riskyTapLabel(hierarchy: UiHierarchy, node: UiNode? = null, x: Int? = null, y: Int? = null): String? {
+    if (node != null) {
+        val bounds = node.bounds ?: return riskyActionLabel(labelFields(node))
+        val labels = ArrayList<String>()
+        labels += labelFields(node)
+        for (other in hierarchy.nodes) {
+            val b = other.bounds ?: continue
+            if (b.right <= b.left || b.bottom <= b.top) continue
+            if (bounds.containsBounds(b)) labels += labelFields(other)
+        }
+        return riskyActionLabel(labels)
+    }
+    if (x == null || y == null) return null
+    val hits = hierarchy.nodes.filter { n ->
+        val b = n.bounds ?: return@filter false
+        b.right > b.left && b.bottom > b.top && x >= b.left && x <= b.right && y >= b.top && y <= b.bottom
+    }.sortedBy { n ->
+        val b = n.bounds!!
+        (b.right - b.left).toLong() * (b.bottom - b.top).toLong()
+    }
+    for (hit in hits) {
+        riskyActionLabel(labelFields(hit))?.let { return it }
+    }
+    return null
+}
+
 internal fun parseVDisplayRequest(args: JSONObject): VDisplayRequest {
     val verb = args.optString("verb").trim().lowercase()
     return when (verb) {
         "create" -> {
-            val width = args.optInt("width", 1080)
-            val height = args.optInt("height", 1920)
-            val density = args.optInt("density", 420)
-            if (width !in 240..2400) throw IllegalArgumentException("width must be 240 to 2400 pixels")
-            if (height !in 240..3840) throw IllegalArgumentException("height must be 240 to 3840 pixels")
-            if (density !in 120..640) throw IllegalArgumentException("density must be 120 to 640 dpi")
-            if (width.toLong() * height > 4_000_000L) {
-                throw IllegalArgumentException("width x height must stay within 4000000 pixels")
-            }
+            val (width, height, density) = parseCreateSize(args)
             VDisplayRequest.Create(width, height, density)
+        }
+        "open" -> {
+            val display = if (args.has("display")) requireVDisplayId(args) else null
+            val (width, height, density) = parseCreateSize(args)
+            VDisplayRequest.Open(
+                display = display,
+                component = validateVDisplayComponent(args.requireString("component")),
+                width = width,
+                height = height,
+                density = density,
+            )
         }
         "launch" -> VDisplayRequest.Launch(
             display = requireVDisplayId(args),
@@ -178,6 +278,7 @@ internal fun parseVDisplayRequest(args: JSONObject): VDisplayRequest {
             val selector = selectorFrom(args)
             val hasX = args.has("x")
             val hasY = args.has("y")
+            val confirm = args.optBoolean("confirm", false)
             if (hasX || hasY) {
                 if (!hasX || !hasY) throw IllegalArgumentException("tap at a point needs both x and y")
                 if (!selector.isEmpty) {
@@ -188,12 +289,13 @@ internal fun parseVDisplayRequest(args: JSONObject): VDisplayRequest {
                     selector = UiSelector(),
                     x = requireCoordinate(args.optInt("x", -1), "x"),
                     y = requireCoordinate(args.optInt("y", -1), "y"),
+                    confirm = confirm,
                 )
             } else {
                 if (selector.isEmpty) {
                     throw IllegalArgumentException("tap needs x and y, or a selector (ref, text, desc, id, package, clickable)")
                 }
-                VDisplayRequest.Tap(display, selector, null, null)
+                VDisplayRequest.Tap(display, selector, null, null, confirm)
             }
         }
         "long_press" -> {
@@ -202,6 +304,7 @@ internal fun parseVDisplayRequest(args: JSONObject): VDisplayRequest {
             val hasX = args.has("x")
             val hasY = args.has("y")
             val duration = parseLongPressDuration(args)
+            val confirm = args.optBoolean("confirm", false)
             if (hasX || hasY) {
                 if (!hasX || !hasY) throw IllegalArgumentException("long_press at a point needs both x and y")
                 if (!selector.isEmpty) {
@@ -213,6 +316,7 @@ internal fun parseVDisplayRequest(args: JSONObject): VDisplayRequest {
                     x = requireCoordinate(args.optInt("x", -1), "x"),
                     y = requireCoordinate(args.optInt("y", -1), "y"),
                     durationMs = duration,
+                    confirm = confirm,
                 )
             } else {
                 if (selector.isEmpty) {
@@ -220,7 +324,7 @@ internal fun parseVDisplayRequest(args: JSONObject): VDisplayRequest {
                         "long_press needs x and y, or a selector (ref, text, desc, id, package, clickable)",
                     )
                 }
-                VDisplayRequest.LongPress(display, selector, null, null, duration)
+                VDisplayRequest.LongPress(display, selector, null, null, duration, confirm)
             }
         }
         "swipe" -> VDisplayRequest.Swipe(
@@ -249,6 +353,8 @@ internal fun parseVDisplayRequest(args: JSONObject): VDisplayRequest {
             display = requireVDisplayId(args),
             key = normalizeKey(args.requireString("key")),
         )
+        "back" -> VDisplayRequest.Back(requireVDisplayId(args))
+        "home" -> VDisplayRequest.Home(requireVDisplayId(args))
         "press" -> {
             val display = requireVDisplayId(args)
             val name = args.optionalString("press")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
@@ -256,6 +362,18 @@ internal fun parseVDisplayRequest(args: JSONObject): VDisplayRequest {
                 ?: throw IllegalArgumentException("press needs press or name, one of $NAMED_PRESSES")
             if (name !in NAMED_PRESSES) throw IllegalArgumentException("press must be one of $NAMED_PRESSES")
             VDisplayRequest.Press(display, name)
+        }
+        "dismiss" -> VDisplayRequest.Dismiss(requireVDisplayId(args))
+        "close_app", "stop" -> {
+            val display = requireVDisplayId(args)
+            val raw = args.optionalString("package")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: args.optionalString("component")?.trim()?.substringBefore('/')?.takeIf { it.isNotEmpty() }
+            val pkg = raw?.also {
+                if (it.length > 200 || !PACKAGE_NAME_PATTERN.matches(it)) {
+                    throw IllegalArgumentException("package must be an Android package name, e.g. com.android.settings")
+                }
+            }
+            VDisplayRequest.CloseApp(display, pkg)
         }
         "wait" -> {
             val display = requireVDisplayId(args)
@@ -324,7 +442,10 @@ private fun validateVDisplayComponent(raw: String): String {
 /** Verbs that change phone state or drive an app ask for the usual approval; reads and cleanup do not. */
 internal fun vdisplayEscalates(args: JSONObject): Boolean =
     args.optString("verb").trim().lowercase() in
-        setOf("create", "launch", "tap", "long_press", "swipe", "scroll", "text", "key", "press", "find", "collect")
+        setOf(
+            "create", "open", "launch", "tap", "long_press", "swipe", "scroll", "text", "key",
+            "back", "home", "press", "dismiss", "close_app", "stop", "find", "collect",
+        )
 
 /**
  * Runs validated [VDisplayRequest]s through the Shizuku privileged service and reports the
@@ -339,6 +460,7 @@ internal class VDisplayController(private val bridge: AgentBridge) {
 
     suspend fun run(request: VDisplayRequest): JSONObject = when (request) {
         is VDisplayRequest.Create -> create(request)
+        is VDisplayRequest.Open -> open(request)
         is VDisplayRequest.Launch -> launch(request)
         is VDisplayRequest.Tree -> tree(request)
         is VDisplayRequest.Tap -> tap(request)
@@ -347,7 +469,11 @@ internal class VDisplayController(private val bridge: AgentBridge) {
         is VDisplayRequest.Scroll -> scroll(request)
         is VDisplayRequest.Text -> text(request)
         is VDisplayRequest.Key -> key(request)
+        is VDisplayRequest.Back -> navKey(request.display, "KEYCODE_BACK")
+        is VDisplayRequest.Home -> navKey(request.display, "KEYCODE_HOME")
         is VDisplayRequest.Press -> press(request)
+        is VDisplayRequest.Dismiss -> dismiss(request)
+        is VDisplayRequest.CloseApp -> closeApp(request)
         is VDisplayRequest.Wait -> wait(request)
         is VDisplayRequest.WaitFor -> waitFor(request)
         is VDisplayRequest.Find -> find(request)
@@ -381,16 +507,56 @@ internal class VDisplayController(private val bridge: AgentBridge) {
             .put("density", info.density)
     }
 
-    private suspend fun launch(request: VDisplayRequest.Launch): JSONObject {
-        val result = unwrap(Privilege.vdisplayLaunch(bridge.context, request.display, request.component))
-        return base("am start --display + dumpsys activity activities")
+    private suspend fun launchResult(display: Int, component: String): JSONObject {
+        val result = unwrap(Privilege.vdisplayLaunch(bridge.context, display, component))
+        return base(result.route.ifBlank { "am start --display + dumpsys activity activities" })
             .put("display", result.display)
             .put("component", result.component)
+            .put("started", if (result.resumed) "resumed" else "fresh")
+            .put("resumed", result.resumed)
+            .put("resumedTask", if (result.resumedTask > 0) result.resumedTask else JSONObject.NULL)
+            .put("previousTop", result.previousTop.ifEmpty { JSONObject.NULL })
             .put("placed", result.placed)
             .put("top", result.top.ifEmpty { JSONObject.NULL })
             .put("display0Before", result.display0Before.ifEmpty { JSONObject.NULL })
             .put("display0After", result.display0After.ifEmpty { JSONObject.NULL })
             .put("output", result.output)
+            .put(
+                "note",
+                if (result.resumed) {
+                    "resumed the existing task on this display; its previous screen is preserved"
+                } else {
+                    "no existing task for this package was running on the display, so the app started fresh"
+                },
+            )
+    }
+
+    private suspend fun launch(request: VDisplayRequest.Launch): JSONObject =
+        launchResult(request.display, request.component)
+
+    private suspend fun open(request: VDisplayRequest.Open): JSONObject {
+        var display = request.display
+        var created = false
+        var width = 0
+        var height = 0
+        var density = 0
+        if (display == null) {
+            val info = unwrap(Privilege.vdisplayCreate(bridge.context, request.width, request.height, request.density))
+            display = info.display
+            created = true
+            width = info.width
+            height = info.height
+            density = info.density
+        }
+        val result = try {
+            launchResult(display, request.component)
+        } catch (e: Throwable) {
+            if (created) runCatching { Privilege.vdisplayRelease(bridge.context, display) }
+            throw e
+        }
+        result.put("created", created)
+        if (created) result.put("width", width).put("height", height).put("density", density)
+        return result
     }
 
     private suspend fun loadTree(display: Int, timeoutMs: Int): LoadedTree {
@@ -441,21 +607,71 @@ internal class VDisplayController(private val bridge: AgentBridge) {
     private suspend fun beforeSignature(display: Int): String =
         runCatching { hierarchySignature(loadTree(display, TREE_TIMEOUT_MS).hierarchy) }.getOrDefault("")
 
+    /**
+     * Polls until the screen either shows a new state and settles, or the settle window runs out
+     * with the same state. A transition can take a few hundred ms, so one early read is not proof
+     * that the action failed; the note stays advisory and points at `tree` for a fresh look.
+     */
     private suspend fun changedAfter(display: Int, before: String): JSONObject {
-        delay(200)
-        val after = runCatching { loadTree(display, TREE_TIMEOUT_MS).hierarchy }.getOrNull()
-            ?: return JSONObject().put("changed", JSONObject.NULL)
-        val changed = hierarchySignature(after) != before
-        return JSONObject().put("changed", changed).apply {
-            if (!changed) {
-                put(
-                    "note",
-                    "NOTHING CHANGED: the screen looks the same after the action; call device.vdisplay tree to inspect " +
-                        "before trying another target.",
-                )
+        val started = System.nanoTime()
+        var attempts = 0
+        var lastError: String? = null
+        var changed: Boolean? = null
+        var lastSig: String? = null
+        var lastChangeAt = 0L
+        var settled = false
+        while (true) {
+            attempts++
+            val hierarchy = try {
+                loadTree(display, TREE_TIMEOUT_MS).hierarchy
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e.message ?: e.javaClass.simpleName
+                null
             }
+            val elapsed = (System.nanoTime() - started) / 1_000_000
+            if (hierarchy != null) {
+                val sig = hierarchySignature(hierarchy)
+                if (before.isNotEmpty()) {
+                    val moved = sig != before
+                    if (moved) changed = true else if (changed == null) changed = false
+                }
+                if (sig != lastSig) {
+                    lastSig = sig
+                    lastChangeAt = elapsed
+                } else if (changed == true && elapsed - lastChangeAt >= VERIFY_STABLE_MS) {
+                    settled = true
+                    break
+                }
+            }
+            if (elapsed >= VERIFY_TIMEOUT_MS) break
+            delay(VERIFY_POLL_MS)
         }
+        val waited = (System.nanoTime() - started) / 1_000_000
+        return JSONObject()
+            .put("changed", changed ?: JSONObject.NULL)
+            .put("settled", settled)
+            .put("waitedMs", waited)
+            .put("attempts", attempts)
+            .apply {
+                if (changed == false) {
+                    put(
+                        "note",
+                        "no visible change after $waited ms: the screen settled on the same state; the action may " +
+                            "still have registered — call device.vdisplay tree to inspect before trying another target.",
+                    )
+                }
+                if (lastError != null && changed == null) put("lastTreeError", lastError)
+            }
     }
+
+    private fun riskyRefusal(action: String, display: Int, label: String): IllegalStateException =
+        IllegalStateException(
+            "refused $action on display $display: \"$label\" looks like a payment or irreversible action " +
+                "(pay/buy/place order/confirm/delete/cancel/retry payment). Check with the user, then repeat " +
+                "the same $action with confirm=true.",
+        )
 
     private suspend fun tree(request: VDisplayRequest.Tree): JSONObject {
         val loaded = loadTree(request.display, request.timeoutMs.toInt())
@@ -479,18 +695,24 @@ internal class VDisplayController(private val bridge: AgentBridge) {
 
     private suspend fun tap(request: VDisplayRequest.Tap): JSONObject {
         if (request.x != null && request.y != null) {
-            val before = beforeSignature(request.display)
+            val hierarchy = runCatching { loadTree(request.display, TREE_TIMEOUT_MS).hierarchy }.getOrNull()
+            val before = hierarchy?.let(::hierarchySignature).orEmpty()
+            val risky = hierarchy?.let { riskyTapLabel(it, x = request.x, y = request.y) }
+            if (risky != null && !request.confirm) throw riskyRefusal("tap", request.display, risky)
             unwrap(Privilege.vdisplayTap(bridge.context, request.display, request.x, request.y))
             return base("IInputManager.injectInputEvent")
                 .put("display", request.display)
                 .put("x", request.x)
                 .put("y", request.y)
                 .put("dispatched", true)
+                .apply { if (risky != null) put("confirmedRisky", risky) }
                 .put("verification", changedAfter(request.display, before))
         }
         val (hierarchy, node) = nodeFor(request.display, request.selector)
         val bounds = node.bounds!!
         val before = hierarchySignature(hierarchy)
+        val risky = riskyTapLabel(hierarchy, node = node)
+        if (risky != null && !request.confirm) throw riskyRefusal("tap", request.display, risky)
         unwrap(Privilege.vdisplayTap(bridge.context, request.display, bounds.centerX, bounds.centerY))
         return base("IInputManager.injectInputEvent")
             .put("display", request.display)
@@ -498,12 +720,16 @@ internal class VDisplayController(private val bridge: AgentBridge) {
             .put("y", bounds.centerY)
             .put("node", node.toJson(refOf(hierarchy, node)))
             .put("dispatched", true)
+            .apply { if (risky != null) put("confirmedRisky", risky) }
             .put("verification", changedAfter(request.display, before))
     }
 
     private suspend fun longPress(request: VDisplayRequest.LongPress): JSONObject {
         if (request.x != null && request.y != null) {
-            val before = beforeSignature(request.display)
+            val hierarchy = runCatching { loadTree(request.display, TREE_TIMEOUT_MS).hierarchy }.getOrNull()
+            val before = hierarchy?.let(::hierarchySignature).orEmpty()
+            val risky = hierarchy?.let { riskyTapLabel(it, x = request.x, y = request.y) }
+            if (risky != null && !request.confirm) throw riskyRefusal("long_press", request.display, risky)
             unwrap(
                 Privilege.vdisplaySwipe(
                     bridge.context, request.display, request.x, request.y, request.x, request.y, request.durationMs,
@@ -515,11 +741,14 @@ internal class VDisplayController(private val bridge: AgentBridge) {
                 .put("y", request.y)
                 .put("durationMs", request.durationMs)
                 .put("dispatched", true)
+                .apply { if (risky != null) put("confirmedRisky", risky) }
                 .put("verification", changedAfter(request.display, before))
         }
         val (hierarchy, node) = nodeFor(request.display, request.selector)
         val bounds = node.bounds!!
         val before = hierarchySignature(hierarchy)
+        val risky = riskyTapLabel(hierarchy, node = node)
+        if (risky != null && !request.confirm) throw riskyRefusal("long_press", request.display, risky)
         unwrap(
             Privilege.vdisplaySwipe(
                 bridge.context,
@@ -538,6 +767,7 @@ internal class VDisplayController(private val bridge: AgentBridge) {
             .put("durationMs", request.durationMs)
             .put("node", node.toJson(refOf(hierarchy, node)))
             .put("dispatched", true)
+            .apply { if (risky != null) put("confirmedRisky", risky) }
             .put("verification", changedAfter(request.display, before))
     }
 
@@ -602,12 +832,73 @@ internal class VDisplayController(private val bridge: AgentBridge) {
     private suspend fun key(request: VDisplayRequest.Key): JSONObject {
         val before = beforeSignature(request.display)
         val code = resolveKeyCode(request.key)
-        unwrap(Privilege.vdisplayKey(bridge.context, request.display, code))
-        return base("IInputManager.injectInputEvent")
+        val result = unwrap(Privilege.vdisplayKey(bridge.context, request.display, code))
+        return base(result.route)
             .put("display", request.display)
             .put("keyCode", code)
             .put("dispatched", true)
             .put("verification", changedAfter(request.display, before))
+    }
+
+    private suspend fun navKey(display: Int, key: String): JSONObject {
+        val before = beforeSignature(display)
+        val code = resolveKeyCode(key)
+        val result = unwrap(Privilege.vdisplayKey(bridge.context, display, code))
+        return base(result.route)
+            .put("display", display)
+            .put("key", key)
+            .put("keyCode", code)
+            .put("dispatched", true)
+            .put("verification", changedAfter(display, before))
+    }
+
+    private suspend fun dismiss(request: VDisplayRequest.Dismiss): JSONObject {
+        var attempts = 0
+        var lastRoute = "IInputManager.injectInputEvent"
+        var before = beforeSignature(request.display)
+        var lastVerification: JSONObject = JSONObject()
+        while (attempts < DISMISS_ATTEMPTS) {
+            attempts++
+            val result = unwrap(
+                Privilege.vdisplayKey(bridge.context, request.display, android.view.KeyEvent.KEYCODE_BACK),
+            )
+            lastRoute = result.route
+            val verification = changedAfter(request.display, before)
+            lastVerification = verification
+            val changed = verification.opt("changed")
+            if (changed is Boolean && changed) {
+                return base(lastRoute)
+                    .put("display", request.display)
+                    .put("dismissed", true)
+                    .put("attempts", attempts)
+                    .put("verification", verification)
+            }
+            before = beforeSignature(request.display)
+        }
+        return base(lastRoute)
+            .put("display", request.display)
+            .put("dismissed", false)
+            .put("attempts", attempts)
+            .put("verification", lastVerification)
+            .put(
+                "note",
+                "no dialog or keyboard appeared to close: BACK left the screen unchanged; tap the dialog's " +
+                    "button, use close_app, or inspect with device.vdisplay tree",
+            )
+    }
+
+    private suspend fun closeApp(request: VDisplayRequest.CloseApp): JSONObject {
+        val result = unwrap(
+            Privilege.vdisplayCloseApp(bridge.context, request.display, request.packageName.orEmpty()),
+        )
+        val packages = JSONArray().also { out -> result.packages.forEach { out.put(it) } }
+        return base("am force-stop + am stack list")
+            .put("display", request.display)
+            .put("packages", packages)
+            .put("stopped", result.stopped)
+            .put("top", result.top.ifEmpty { JSONObject.NULL })
+            .put("output", result.output)
+            .put("note", "the virtual display stays allocated; open or launch another app there, or release it")
     }
 
     private suspend fun press(request: VDisplayRequest.Press): JSONObject {
@@ -625,8 +916,8 @@ internal class VDisplayController(private val bridge: AgentBridge) {
             route = "IInputManager.injectInputEvent (quick settings swipe)"
         } else {
             val code = resolveKeyCode(keyCodeForPress(request.name)!!)
-            unwrap(Privilege.vdisplayKey(bridge.context, request.display, code))
-            route = "IInputManager.injectInputEvent"
+            val result = unwrap(Privilege.vdisplayKey(bridge.context, request.display, code))
+            route = result.route
         }
         return base(route)
             .put("display", request.display)
@@ -895,6 +1186,10 @@ internal class VDisplayController(private val bridge: AgentBridge) {
 
     companion object {
         private const val TREE_TIMEOUT_MS = 1_500
+        private const val VERIFY_TIMEOUT_MS = 1_200L
+        private const val VERIFY_STABLE_MS = 250L
+        private const val VERIFY_POLL_MS = 140L
+        private const val DISMISS_ATTEMPTS = 2
     }
 }
 
@@ -905,20 +1200,23 @@ internal fun registerVDisplayTools(bridge: AgentBridge) {
         "device",
         "Drive an app on a virtual display",
         "Creates a private virtual display inside the privileged service and drives an app on it without touching the user's screen (display 0 is refused for every verb). " +
-            "`create` allocates a virtual display (width, height, density defaults 1080x1920 at 420 dpi) and returns a positive id; `launch` starts a package or package/activity on that display with `am start --display` and reports whether it became the top resumed activity there; " +
+            "`create` allocates a virtual display (width, height, density defaults 1080x1920 at 420 dpi) and returns a positive id; `open` creates one when no display id is given (or reuses the given display) and launches the app there; " +
+            "`launch` brings a package or package/activity to the front on that display: if a task for the package already exists there it is resumed with its previous screen (started=resumed, resumedTask, previousTop), otherwise it starts fresh (started=fresh); both verify the top activity there; " +
             "`tree` returns compact accessibility nodes with bounds, centers and `ref` ids (filter, clickableOnly, limit, timeoutMs); a ref stays valid until the next read and a stale ref is refused. " +
-            "`tap` and `long_press` hit x/y or the center of the first node matching selector fields (ref, text, desc, id, package, clickable) and refuse a covered target; `swipe` drags between points, `scroll` drags inside the screen or a container selector, `text` sets the focused editable field, `key` sends a keycode or KEYCODE_NAME, `press` hits back/home/recents/notifications/quick_settings; " +
-            "`wait` polls a selector, `wait_for` waits for a selector, `gone` text, `app` in front or `settled`; `find` scrolls until a selector appears, `collect` scrolls and gathers visible text; actions report `verification.changed` and say NOTHING CHANGED when the screen did not move; " +
+            "`tap` and `long_press` hit x/y or the center of the first node matching selector fields (ref, text, desc, id, package, clickable) and refuse a covered target; a target whose text, desc or id matches pay/payment/buy/place order/confirm/delete/cancel/retry payment/checkout is refused unless confirm=true, so confirm with the user first; " +
+            "`swipe` drags between points, `scroll` drags inside the screen or a container selector, `text` sets the focused editable field, `key` sends a keycode or KEYCODE_NAME, `back` and `home` are reliable shortcuts, `press` hits back/home/recents/notifications/quick_settings; key injection falls back from direct input injection to `input -d` and, for home, the HOME intent, and names what was tried when refused; " +
+            "`dismiss` sends BACK to close a dialog or keyboard and reports whether the screen changed; `close_app` (alias `stop`) force-stops the app task on the display (or the named package) without releasing the display; " +
+            "`wait` polls a selector, `wait_for` waits for a selector, `gone` text, `app` in front or `settled`; `find` scrolls until a selector appears, `collect` scrolls and gathers visible text; actions poll up to 1.2 s for the screen to settle and report verification.changed with a soft note when nothing visibly changed; " +
             "`shot` saves a PNG screenshot under shared storage and returns its path, size and luma (maxDim, path); `release` frees a display created by this service and `list` shows active ones. " +
             "Every result names the route and Shizuku identity that ran it.",
         objectSchema(
             JSONObject()
                 .put("verb", stringProperty("The virtual-display verb.", VDISPLAY_VERBS))
-                .put("display", integerProperty("Display id returned by create (> 0); display 0 is refused."))
-                .put("width", integerProperty("create: width in pixels, 240 to 2400 (default 1080).", 1080))
-                .put("height", integerProperty("create: height in pixels, 240 to 3840 (default 1920).", 1920))
-                .put("density", integerProperty("create: density in dpi, 120 to 640 (default 420).", 420))
-                .put("component", stringProperty("launch: Android package or package/activity."))
+                .put("display", integerProperty("Display id returned by create (> 0); display 0 is refused; optional for open."))
+                .put("width", integerProperty("create/open: width in pixels, 240 to 2400 (default 1080).", 1080))
+                .put("height", integerProperty("create/open: height in pixels, 240 to 3840 (default 1920).", 1920))
+                .put("density", integerProperty("create/open: density in dpi, 120 to 640 (default 420).", 420))
+                .put("component", stringProperty("open/launch: Android package or package/activity."))
                 .put("filter", stringProperty("tree: case-insensitive substring across text, desc, id, class and package."))
                 .put("clickableOnly", booleanProperty("tree: keep only clickable or long-clickable nodes.", false))
                 .put("limit", integerProperty("tree: maximum nodes returned, 1 to 1000 (default 150).", 150))
@@ -926,8 +1224,9 @@ internal fun registerVDisplayTools(bridge: AgentBridge) {
                 .put("text", stringProperty("Selector: case-insensitive substring of node text."))
                 .put("desc", stringProperty("Selector: case-insensitive substring of content-desc."))
                 .put("id", stringProperty("Selector: resource-id full or short form."))
-                .put("package", stringProperty("Selector: exact package name of the node."))
+                .put("package", stringProperty("Selector: exact package name of the node; close_app/stop: package to force-stop (default: the app on that display)."))
                 .put("clickable", booleanProperty("Selector: match clickable (true) or non-clickable (false) nodes."))
+                .put("confirm", booleanProperty("tap/long_press: pass true after the user confirms a risky label (pay/buy/order/confirm/delete/cancel/checkout).", false))
                 .put("x", integerProperty("tap/long_press: x in display pixels."))
                 .put("y", integerProperty("tap/long_press: y in display pixels (requires x)."))
                 .put("x1", integerProperty("swipe: start x."))

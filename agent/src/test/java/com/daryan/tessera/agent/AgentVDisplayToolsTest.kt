@@ -6,6 +6,7 @@ package com.daryan.tessera.agent
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -193,5 +194,91 @@ class AgentVDisplayToolsTest {
             }
             assertTrue(verb, e.message!!.contains("display 0"))
         }
+    }
+
+    @Test fun `navigation app-control and open verbs parse and refuse display 0`() {
+        assertEquals(VDisplayRequest.Back(4), parseVDisplayRequest(args("verb" to "back", "display" to 4)))
+        assertEquals(VDisplayRequest.Home(4), parseVDisplayRequest(args("verb" to "home", "display" to 4)))
+        assertEquals(VDisplayRequest.Dismiss(4), parseVDisplayRequest(args("verb" to "dismiss", "display" to 4)))
+
+        val close = parseVDisplayRequest(
+            args("verb" to "close_app", "display" to 4, "package" to "com.android.settings"),
+        ) as VDisplayRequest.CloseApp
+        assertEquals("com.android.settings", close.packageName)
+        val stop = parseVDisplayRequest(args("verb" to "stop", "display" to 4)) as VDisplayRequest.CloseApp
+        assertNull(stop.packageName)
+        val stopFromComponent = parseVDisplayRequest(
+            args("verb" to "stop", "display" to 4, "component" to "com.android.settings/.Settings"),
+        ) as VDisplayRequest.CloseApp
+        assertEquals("com.android.settings", stopFromComponent.packageName)
+        assertThrows(IllegalArgumentException::class.java) {
+            parseVDisplayRequest(args("verb" to "close_app", "display" to 4, "package" to "bad; rm -rf /"))
+        }
+
+        val open = parseVDisplayRequest(
+            args("verb" to "open", "component" to "com.android.settings"),
+        ) as VDisplayRequest.Open
+        assertNull(open.display)
+        assertEquals("com.android.settings", open.component)
+        val reuse = parseVDisplayRequest(
+            args("verb" to "open", "display" to 9, "component" to "com.android.settings", "width" to 800, "height" to 600),
+        ) as VDisplayRequest.Open
+        assertEquals(9, reuse.display)
+        assertEquals(800, reuse.width)
+
+        for (verb in listOf("back", "home", "dismiss", "close_app", "stop", "open")) {
+            val e = assertThrows(IllegalArgumentException::class.java) {
+                parseVDisplayRequest(
+                    args("verb" to verb, "display" to 0, "component" to "com.android.settings"),
+                )
+            }
+            assertTrue(verb, e.message!!.contains("display 0"))
+        }
+        for (verb in listOf("open", "back", "home", "dismiss", "close_app", "stop")) {
+            assertTrue(verb, vdisplayEscalates(args("verb" to verb)))
+        }
+    }
+
+    @Test fun `tap and long_press carry the confirm flag`() {
+        val tap = parseVDisplayRequest(
+            args("verb" to "tap", "display" to 4, "x" to 1, "y" to 2, "confirm" to true),
+        ) as VDisplayRequest.Tap
+        assertTrue(tap.confirm)
+        val longPress = parseVDisplayRequest(
+            args("verb" to "long_press", "display" to 4, "x" to 1, "y" to 2),
+        ) as VDisplayRequest.LongPress
+        assertFalse(longPress.confirm)
+    }
+
+    @Test fun `risky labels match payments and irreversible actions`() {
+        val risky = listOf(
+            "Pay", "Pay now", "PAY", "Payment", "Buy", "Place Order", "PLACE  ORDER", "Confirm",
+            "Delete", "Cancel", "Retry payment", "checkout", "btn_pay_now", "id/delete_item",
+        )
+        for (label in risky) {
+            assertTrue(label, riskyActionLabel(listOf("Back", label)) != null)
+        }
+        val safe = listOf("Back", "Add to cart", "Continue", "View cart", "Coupon", "Settings", "Wishlist")
+        for (label in safe) {
+            assertNull(label, riskyActionLabel(listOf(label)))
+        }
+        assertNull(riskyActionLabel(listOf("", "   ")))
+    }
+
+    @Test fun `risky tap guard checks selector descendants and point targets`() {
+        val xml = """<hierarchy rotation="0">
+            <node text="" resource-id="com.shop:id/order_row" class="android.widget.FrameLayout" package="com.shop" content-desc="" clickable="true" long-clickable="false" scrollable="false" checkable="false" checked="false" enabled="true" focusable="true" focused="false" selected="false" password="false" bounds="[0,0][500,200]" />
+            <node text="Place Order" resource-id="" class="android.widget.TextView" package="com.shop" content-desc="" clickable="false" long-clickable="false" scrollable="false" checkable="false" checked="false" enabled="true" focusable="false" focused="false" selected="false" password="false" bounds="[300,50][480,150]" />
+            <node text="Back" resource-id="com.shop:id/back" class="android.widget.Button" package="com.shop" content-desc="" clickable="true" long-clickable="false" scrollable="false" checkable="false" checked="false" enabled="true" focusable="true" focused="false" selected="false" password="false" bounds="[0,300][200,400]" />
+            <node text="Delete" resource-id="com.shop:id/delete" class="android.widget.Button" package="com.shop" content-desc="" clickable="true" long-clickable="false" scrollable="false" checkable="false" checked="false" enabled="true" focusable="true" focused="false" selected="false" password="false" bounds="[500,300][700,400]" />
+        </hierarchy>"""
+        val hierarchy = parseUiHierarchy(xml)
+        val row = hierarchy.nodes.first { it.resourceId == "com.shop:id/order_row" }
+        assertEquals("Place Order", riskyTapLabel(hierarchy, node = row))
+        val back = hierarchy.nodes.first { it.resourceId == "com.shop:id/back" }
+        assertNull(riskyTapLabel(hierarchy, node = back))
+        assertEquals("Delete", riskyTapLabel(hierarchy, x = 600, y = 350))
+        assertNull(riskyTapLabel(hierarchy, x = 100, y = 350))
+        assertNull(riskyTapLabel(hierarchy, x = 250, y = 250))
     }
 }

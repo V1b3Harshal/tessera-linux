@@ -150,10 +150,19 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
   through `HiddenApis.kt` with `setHiddenApiExemptions("L")` scoped to the service process; the
   transaction codes are resolved from each platform's `Stub` class, not hardcoded.
 - Sizes, density, node caps, timeouts, text length, screenshot bytes and output paths are bounded at
-  the boundary. `launch` resolves the component through a strict pattern and runs `am start` with an
-  argv array; placement is verified against `dumpsys activity activities` before success is reported.
-- Input injection targets only the owned display (`injectLocked` sets the display id); text prefers
-  accessibility `ACTION_SET_TEXT` on an editable node and falls back to key events.
+  the boundary. `launch` resolves the component through a strict pattern; if a task for the package
+  already exists on the owned display it resumes it through `startActivityFromRecents` (falling back
+  to `am stack move-task`), otherwise it runs `am start --display`; placement is verified against
+  `dumpsys activity activities` before success is reported. `open` creates a display only when no
+  display id is passed. `close_app`/`stop` validates the package pattern and runs `am force-stop`
+  only for the owned display's tasks (or the named package) without releasing the display.
+- Input injection targets only the owned display (`injectLocked` sets the display id); key events
+  try direct `IInputManager` injection, then `input -d <id> keyevent NAME`, then the launcher HOME
+  intent for `home`, and report every attempted route on refusal. `device.vdisplay`'s tap/long_press
+  guard refuses labels matching payment or irreversible actions unless `confirm=true` (checked on
+  the matched node and its descendants, or every node under an x/y point). Post-action verification
+  polls up to 1.2 s for the screen to settle before reporting; text prefers accessibility
+  `ACTION_SET_TEXT` on an editable node and falls back to key events.
 - `closeAll()` releases every owned display on `destroy()`; `probe()` creates and releases a tiny
   display so `device.profile` reports `virtualDisplay.supported` from a live answer.
 - Screen capture of the real screen (`PrivilegedService.screenScreenshot` → `ScreenCaptureHost`)
@@ -164,7 +173,8 @@ on one display. Per-session server isolation is the boundary, not X11 auth.
 - `device.ui` and `device.vdisplay` share the pure rules in `AgentUiEngine.kt`: selectors with
   refs valid only against the last hierarchy read (stale refs refused), covered-target detection
   (only later nodes from an interactive overlay or another package can occlude), bounded scroll
-  helpers, and `NOTHING CHANGED` post-action verification. `find`/`collect`/`scroll`/`long_press`/
+  helpers, and settle-polled post-action verification (a soft no-change note, not a hard failure).
+  `find`/`collect`/`scroll`/`long_press`/
   `press` escalate like `tap`/`swipe`/`text`/`key`; reads (`dump`/`tree`/`wait`/`wait_for`/`shot`)
   do not. Selectors, app filters and `wait_for` targets naming Tessera's own package are refused
   (`SELF_UI_REFUSAL`), and every non-`current` verb checks the foreground window/activity and

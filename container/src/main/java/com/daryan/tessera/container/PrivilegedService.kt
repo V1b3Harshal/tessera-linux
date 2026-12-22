@@ -107,6 +107,11 @@ class PrivilegedService : IPrivilegedService.Stub() {
         return vdisplay.list()
     }
 
+    override fun vdisplayCloseApp(displayId: Int, packageName: String): Bundle {
+        requireApp()
+        return vdisplay.closeApp(displayId, packageName)
+    }
+
     override fun exec(argv: Array<out String>): Bundle {
         requireApp()
         return run(argv, null)

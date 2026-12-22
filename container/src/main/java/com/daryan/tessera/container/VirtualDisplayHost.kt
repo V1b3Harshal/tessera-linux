@@ -106,33 +106,61 @@ internal class VirtualDisplayHost {
             requireServiceIdentity()
             val display = ownedLocked(displayId)
             val component = resolveComponent(rawComponent)
+            val targetPackage = component.substringBefore('/')
             val before = readDisplayTops()
-            val result = runCommand("/system/bin/am", "start", "--display", display.id.toString(), "-n", component)
-            val merged = (result.out + result.err).trim()
-            if (result.code != 0 || START_FAILURE.containsMatchIn(merged)) {
-                throw IllegalStateException("am start failed (exit ${result.code}): ${merged.ifEmpty { "no output" }.take(500)}")
+            val existing = readDisplayTasks().firstOrNull {
+                it.displayId == display.id && it.packageName == targetPackage
             }
-            var placed = false
-            var top: String? = null
-            val delivered = DELIVERED_TO_TOP.containsMatchIn(merged)
-            val deadline = SystemClock.elapsedRealtime() + PLACEMENT_TIMEOUT_MS
-            while (true) {
-                val tops = readDisplayTops()
-                top = tops[display.id]
-                if (top != null && (topMatchesComponent(top, component) || delivered)) {
-                    placed = true
-                    break
+            var resumed = false
+            var resumedTask = 0
+            var previousTop = ""
+            var merged = ""
+            var delivered = false
+            var resumeRoute = ""
+            if (existing != null) {
+                previousTop = existing.component
+                val routes = ArrayList<String>()
+                if (resumeTaskToFront(existing.taskId, display.id)) routes += "startActivityFromRecents"
+                routes += "am stack move-task ${existing.taskId} ${existing.rootTaskId}"
+                for (route in routes) {
+                    if (route.startsWith("am ")) {
+                        val move = runCommand(
+                            "/system/bin/am", "stack", "move-task",
+                            existing.taskId.toString(), existing.rootTaskId.toString(), "true",
+                        )
+                        val moveText = (move.out + move.err).trim()
+                        if (move.code != 0 || START_FAILURE.containsMatchIn(moveText)) continue
+                    }
+                    if (waitForTop(display.id, component, RESUME_TIMEOUT_MS)) {
+                        resumed = true
+                        resumedTask = existing.taskId
+                        resumeRoute = route
+                        merged = "resumed existing task ${existing.taskId} on display ${display.id} via $route at $previousTop"
+                        break
+                    }
                 }
-                val remaining = deadline - SystemClock.elapsedRealtime()
-                if (remaining <= 0) break
-                SystemClock.sleep(minOf(120L, remaining))
             }
+            if (!resumed) {
+                val result = runCommand("/system/bin/am", "start", "--display", display.id.toString(), "-n", component)
+                merged = (result.out + result.err).trim()
+                if (result.code != 0 || START_FAILURE.containsMatchIn(merged)) {
+                    throw IllegalStateException("am start failed (exit ${result.code}): ${merged.ifEmpty { "no output" }.take(500)}")
+                }
+                delivered = DELIVERED_TO_TOP.containsMatchIn(merged)
+                waitForTop(display.id, component, PLACEMENT_TIMEOUT_MS)
+            }
+            val top = topForDisplay(display.id)
+            val placed = top != null && (topMatchesComponent(top, component) || delivered || resumed)
             val after = readDisplayTops()
             ok {
                 putInt(KEY_DISPLAY, display.id)
                 putString(KEY_COMPONENT, component)
                 putBoolean(KEY_PLACED, placed)
+                putBoolean(KEY_RESUMED, resumed)
+                putInt(KEY_RESUMED_TASK, resumedTask)
+                putString(KEY_PREVIOUS_TOP, previousTop)
                 putString(KEY_TOP, top.orEmpty())
+                putString(KEY_ROUTE, if (resumed) resumeRoute else "am start --display")
                 putString(KEY_DISPLAY0_BEFORE, before[0].orEmpty())
                 putString(KEY_DISPLAY0_AFTER, after[0].orEmpty())
                 putString(KEY_OUTPUT, merged.take(1_000))
@@ -265,22 +293,135 @@ internal class VirtualDisplayHost {
             requireServiceIdentity()
             val display = ownedLocked(displayId)
             if (keyCode !in 1..MAX_KEY_CODE) throw IllegalArgumentException("keyCode must be 1 to $MAX_KEY_CODE")
-            val input = inputApiLocked()
-            val now = SystemClock.uptimeMillis()
-            val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0).apply {
-                source = InputDevice.SOURCE_KEYBOARD
+            val name = keyEventName(keyCode)
+            val failures = ArrayList<String>()
+            // 1. Direct binder injection through IInputManager.
+            var directError = ""
+            var dispatched = runCatching {
+                val input = inputApiLocked()
+                val now = SystemClock.uptimeMillis()
+                val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0).apply {
+                    source = InputDevice.SOURCE_KEYBOARD
+                }
+                val okDown = injectLocked(down, display.id, input)
+                SystemClock.sleep(30)
+                val up = KeyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, keyCode, 0).apply {
+                    source = InputDevice.SOURCE_KEYBOARD
+                }
+                val okUp = injectLocked(up, display.id, input)
+                if (!okDown || !okUp) {
+                    directError = "direct injection was refused (down=$okDown up=$okUp)"
+                    false
+                } else {
+                    true
+                }
+            }.getOrElse { error ->
+                directError = error.message ?: error.javaClass.simpleName
+                false
             }
-            val up = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0).apply {
-                source = InputDevice.SOURCE_KEYBOARD
+            var route = "IInputManager.injectInputEvent"
+            if (!dispatched) {
+                failures += directError
+                // 2. `input -d DISPLAY keyevent NAME` runs in the service's shell/root identity.
+                val viaInput = runCommand("/system/bin/input", "-d", display.id.toString(), "keyevent", name)
+                val inputText = (viaInput.out + viaInput.err).trim()
+                if (viaInput.code == 0 && !INPUT_FAILURE.containsMatchIn(inputText)) {
+                    dispatched = true
+                    route = "input -d ${display.id} keyevent $name"
+                } else {
+                    failures += "input -d ${display.id} keyevent $name failed (exit ${viaInput.code}): " +
+                        inputText.ifEmpty { "no output" }.take(240)
+                }
             }
-            val okDown = injectLocked(down, display.id, input)
-            SystemClock.sleep(30)
-            val okUp = injectLocked(up, display.id, input)
-            if (!okDown || !okUp) throw IllegalStateException("input service refused keyCode $keyCode (down=$okDown up=$okUp)")
+            // 3. HOME can always be expressed as the launcher intent on that display.
+            if (!dispatched && keyCode == KeyEvent.KEYCODE_HOME) {
+                val home = runCommand(
+                    "/system/bin/am", "start", "--display", display.id.toString(),
+                    "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME",
+                )
+                val homeText = (home.out + home.err).trim()
+                if (home.code == 0 && !START_FAILURE.containsMatchIn(homeText)) {
+                    dispatched = true
+                    route = "am start --display ${display.id} HOME intent"
+                } else {
+                    failures += "HOME intent failed (exit ${home.code}): " +
+                        homeText.ifEmpty { "no output" }.take(240)
+                }
+            }
+            if (!dispatched) {
+                throw IllegalStateException(
+                    "couldn't send $name ($keyCode) to display ${display.id}: " +
+                        failures.joinToString("; ") +
+                        ". Try device.vdisplay press home, dismiss, or launch the app again.",
+                )
+            }
             ok {
                 putInt(KEY_DISPLAY, display.id)
                 putInt(KEY_KEY_CODE, keyCode)
+                putString(KEY_ROUTE, route)
                 putBoolean(KEY_DISPATCHED, true)
+            }
+        }
+    }
+
+    /** Force-stops [rawPackage], or every app task on the owned display when it is blank. */
+    fun closeApp(displayId: Int, rawPackage: String): Bundle = synchronized(lock) {
+        guarded {
+            requireServiceIdentity()
+            val display = ownedLocked(displayId)
+            val requested = rawPackage.trim()
+            if (requested.isNotEmpty() && !PACKAGE_PATTERN.matches(requested)) {
+                throw IllegalArgumentException("package must be an Android package name, e.g. com.android.settings")
+            }
+            val targets = LinkedHashSet<String>()
+            if (requested.isNotEmpty()) {
+                targets += requested
+            } else {
+                for (task in readDisplayTasks()) {
+                    if (task.displayId == display.id) targets += task.packageName
+                }
+                if (targets.isEmpty()) {
+                    topForDisplay(display.id)?.let { line ->
+                        COMPONENT_IN_LINE.find(line)?.let { targets += it.groupValues[1] }
+                    }
+                }
+            }
+            if (targets.isEmpty()) {
+                throw IllegalStateException(
+                    "no app task is running on display ${display.id}; launch an app there first or pass package",
+                )
+            }
+            val outputs = ArrayList<String>()
+            for (pkg in targets) {
+                val result = runCommand("/system/bin/am", "force-stop", pkg)
+                val text = (result.out + result.err).trim()
+                if (result.code != 0 || START_FAILURE.containsMatchIn(text)) {
+                    throw IllegalStateException(
+                        "am force-stop $pkg failed (exit ${result.code}): ${text.ifEmpty { "no output" }.take(400)}",
+                    )
+                }
+                if (text.isNotEmpty()) outputs += "$pkg: ${text.take(200)}"
+            }
+            val deadline = SystemClock.elapsedRealtime() + CLOSE_TIMEOUT_MS
+            var remainingTop: String? = topForDisplay(display.id)
+            while (true) {
+                val pkg = remainingTop?.let { line ->
+                    COMPONENT_IN_LINE.find(line)?.groupValues?.get(1)
+                }
+                if (pkg == null || pkg !in targets) break
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (remaining <= 0) break
+                SystemClock.sleep(minOf(120L, remaining))
+                remainingTop = topForDisplay(display.id)
+            }
+            val remainingPkg = remainingTop?.let { line -> COMPONENT_IN_LINE.find(line)?.groupValues?.get(1) }
+            val stopped = remainingPkg == null || remainingPkg !in targets
+            ok {
+                putInt(KEY_DISPLAY, display.id)
+                putStringArray(KEY_PACKAGES, targets.toTypedArray())
+                putBoolean(KEY_STOPPED, stopped)
+                putString(KEY_TOP, remainingTop.orEmpty())
+                putString(KEY_OUTPUT, outputs.joinToString("; ").take(1_000))
             }
         }
     }
@@ -581,6 +722,95 @@ internal class VirtualDisplayHost {
         // entry point that was requested; same package on top still means it was placed there.
         return found.substringBefore('/') == component.substringBefore('/')
     }
+
+    private fun waitForTop(displayId: Int, component: String, timeoutMs: Long): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (true) {
+            val top = topForDisplay(displayId)
+            if (top != null && topMatchesComponent(top, component)) return true
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0) return false
+            SystemClock.sleep(minOf(120L, remaining))
+        }
+    }
+
+    private fun keyEventName(keyCode: Int): String =
+        runCatching { KeyEvent.keyCodeToString(keyCode) }
+            .getOrNull()
+            ?.takeIf { it.startsWith("KEYCODE_") }
+            ?: keyCode.toString()
+
+    private data class DisplayTask(
+        val taskId: Int,
+        val rootTaskId: Int,
+        val displayId: Int,
+        val packageName: String,
+        val component: String,
+        val visible: Boolean,
+    )
+
+    private fun topForDisplay(displayId: Int): String? = readDisplayTops()[displayId]
+
+    /** Tasks per display from `am stack list`; used to resume or close what already runs there. */
+    private fun readDisplayTasks(): List<DisplayTask> {
+        val result = runCommand("/system/bin/am", "stack", "list")
+        if (result.out.isBlank()) return emptyList()
+        val tasks = ArrayList<DisplayTask>()
+        var rootTaskId: Int? = null
+        var displayId: Int? = null
+        for (raw in result.out.lineSequence()) {
+            val line = raw.trim()
+            val header = ROOT_TASK_HEADER.find(line)
+            if (header != null) {
+                rootTaskId = header.groupValues[1].toIntOrNull()
+                displayId = header.groupValues[2].toIntOrNull()
+                continue
+            }
+            val task = TASK_LINE.find(line) ?: continue
+            val root = rootTaskId ?: continue
+            val display = displayId ?: continue
+            val taskId = task.groupValues[1].toIntOrNull() ?: continue
+            if (taskId <= 0) continue
+            val component = task.groupValues[2].trim()
+            val pkg = component.substringBefore('/')
+            if (pkg.isEmpty() || !PACKAGE_PATTERN.matches(pkg)) continue
+            tasks += DisplayTask(taskId, root, display, pkg, component, line.contains("visible=true"))
+        }
+        return tasks
+    }
+
+    /**
+     * Brings an existing task on an owned display to the front through
+     * `IActivityTaskManager.startActivityFromRecents`, which resumes that task instead of starting
+     * its launcher activity again (the launcher path replays the splash and loses the open screen).
+     */
+    private fun resumeTaskToFront(taskId: Int, displayId: Int): Boolean = runCatching {
+        exemptHiddenApis()
+        val binder = serviceBinder("activity_task") ?: error("the activity_task service is not registered")
+        val stub = Class.forName("android.app.IActivityTaskManager\$Stub")
+        val manager = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+            ?: error("the activity_task binder could not be wrapped")
+        val method = manager.javaClass.methods.firstOrNull {
+            it.name == "startActivityFromRecents" && it.parameterTypes.size == 2
+        } ?: error("this platform has no startActivityFromRecents")
+        val options = android.app.ActivityOptions.makeBasic().apply { launchDisplayId = displayId }
+        val bundle = options.toBundle()
+        val second = method.parameterTypes[1]
+        val arg: Any? = if (second == Bundle::class.java) {
+            bundle
+        } else {
+            val fromBundle = runCatching {
+                second.getDeclaredMethod("fromBundle", Bundle::class.java)
+            }.getOrNull() ?: second.methods.firstOrNull {
+                it.name == "fromBundle" && it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0] == Bundle::class.java
+            }
+            fromBundle?.apply { isAccessible = true }?.invoke(null, bundle)
+        }
+        method.isAccessible = true
+        val code = method.invoke(manager, taskId, arg) as? Int ?: -1
+        code == 0
+    }.getOrDefault(false)
 
     /** Top resumed activity per display id, read from `dumpsys activity activities`. */
     private fun readDisplayTops(): Map<Int, String> {
@@ -1051,10 +1281,15 @@ internal class VirtualDisplayHost {
         const val KEY_RELEASED = "released"
         const val KEY_COMPONENT = "component"
         const val KEY_PLACED = "placed"
+        const val KEY_RESUMED = "resumed"
+        const val KEY_RESUMED_TASK = "resumedTask"
+        const val KEY_PREVIOUS_TOP = "previousTop"
         const val KEY_TOP = "top"
         const val KEY_DISPLAY0_BEFORE = "display0_before"
         const val KEY_DISPLAY0_AFTER = "display0_after"
         const val KEY_OUTPUT = "output"
+        const val KEY_PACKAGES = "packages"
+        const val KEY_STOPPED = "stopped"
         const val KEY_XML = "xml"
         const val KEY_WINDOWS = "windows"
         const val KEY_WAITED_MS = "waitedMs"
@@ -1111,6 +1346,8 @@ internal class VirtualDisplayHost {
         private const val INJECT_MODE_WAIT_FOR_FINISH = 2
         private const val MAX_KEY_CODE = 1_000
         private const val PLACEMENT_TIMEOUT_MS = 2_500L
+        private const val RESUME_TIMEOUT_MS = 1_200L
+        private const val CLOSE_TIMEOUT_MS = 1_500L
         private const val COMMAND_TIMEOUT_MS = 15_000L
         private const val COMMAND_CAP = 512 * 1024
         private const val PATH =
@@ -1121,7 +1358,10 @@ internal class VirtualDisplayHost {
         private val COMPONENT_PATTERN = Regex("""[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+/[A-Za-z0-9_.$]+""")
         private val COMPONENT_IN_LINE = Regex("""([A-Za-z][A-Za-z0-9_.]*)/([A-Za-z0-9_.$]+)""")
         private val DISPLAY_HEADER = Regex("""^Display #(\d+)\b""")
+        private val ROOT_TASK_HEADER = Regex("""^RootTask id=(\d+)\b.*\bdisplayId=(\d+)\b""")
+        private val TASK_LINE = Regex("""^taskId=(\d+):\s+(\S+)""")
         private val START_FAILURE = Regex("""(?m)^(Error|java\.|android\.|SecurityException|Permission Denial)""")
+        private val INPUT_FAILURE = Regex("""(?im)(Exception|Error:|Usage:|Unknown|Permission Denial|Unable to)""")
         private val DELIVERED_TO_TOP = Regex("""intent has been delivered to currently running top-most instance""")
     }
 }

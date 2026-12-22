@@ -77,6 +77,12 @@ interface IPrivilegedService {
     /** Captures a PNG of the real screen (display 0), scaled to maxDim and byte-capped. */
     Bundle screenScreenshot(in int maxDim) = 19;
 
+    /**
+     * Force-stops [packageName] on a Tessera-owned display; when [packageName] is blank, stops every
+     * app task currently on that display. Display 0 is refused.
+     */
+    Bundle vdisplayCloseApp(in int displayId, in String packageName) = 20;
+
     /** Shizuku's reserved code for stopping the service. */
     void destroy() = 16777114;
 }

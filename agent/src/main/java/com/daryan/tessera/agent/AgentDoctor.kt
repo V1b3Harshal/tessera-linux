@@ -344,6 +344,22 @@ object AgentDoctor {
                 "tessera.repair",
                 warn = true,
             )
+            val duplicateToolsets = ArrayList<String>()
+            opencode.optJSONArray("duplicates")?.let { array ->
+                for (i in 0 until array.length()) duplicateToolsets += array.optString(i)
+            }
+            hermes.optJSONArray("duplicates")?.let { array ->
+                for (i in 0 until array.length()) duplicateToolsets += array.optString(i)
+            }
+            val uniqueDuplicates = duplicateToolsets.filter { it.isNotBlank() }.distinct()
+            check(
+                "harness.duplicates", "Duplicate phone MCP toolsets",
+                uniqueDuplicates.isEmpty(),
+                if (uniqueDuplicates.isEmpty()) "none"
+                else uniqueDuplicates.joinToString { "$it wraps tessera" } + "; only tessera is needed",
+                "tessera.repair",
+                warn = true,
+            )
             val camoufox = report.optJSONObject("camoufox") ?: JSONObject()
             check(
                 "harness.camoufox", "camoufox display handling",
@@ -500,7 +516,7 @@ object AgentDoctor {
 
     private val GUEST_DOCTOR = """
         python3 - <<'TESSERA_PY'
-        import json, os, shutil
+        import json, os, re, shutil
 
         HOME = "/home/user"
         def read(path):
@@ -519,12 +535,88 @@ object AgentDoctor {
             except ValueError:
                 return "invalid"
 
+        def script_wraps_tessera(path):
+            if not isinstance(path, str) or not path.startswith("/"):
+                return False
+            if "tessera-mcp" in path:
+                return True
+            if not os.path.isfile(path):
+                return False
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                    head = handle.read(4096)
+            except OSError:
+                return False
+            return "tessera-mcp" in head and "call" in head
+
+        def wraps_tessera(entry):
+            if not isinstance(entry, dict):
+                return False
+            cmd = entry.get("command")
+            parts = cmd if isinstance(cmd, list) else [cmd] if isinstance(cmd, str) else []
+            args = entry.get("args")
+            if isinstance(args, list):
+                parts = list(parts) + [str(a) for a in args]
+            text = " ".join(str(p) for p in parts)
+            if "/run/tessera/tessera-mcp" in text:
+                return True
+            return any(script_wraps_tessera(str(part)) for part in parts)
+
+        def opencode_duplicates(config):
+            if not isinstance(config, dict):
+                return []
+            table = config.get("mcp")
+            if not isinstance(table, dict):
+                return []
+            names = []
+            containers = [table]
+            if isinstance(table.get("servers"), dict):
+                containers.append(table["servers"])
+            for container in containers:
+                for name, entry in container.items():
+                    if name != "tessera" and wraps_tessera(entry):
+                        names.append(name)
+            return sorted(set(names))
+
+        def hermes_duplicates(text):
+            found = []
+            lines = text.splitlines()
+            index = 0
+            in_servers = False
+            while index < len(lines):
+                line = lines[index]
+                if line.startswith("mcp_servers:"):
+                    in_servers = True
+                    index += 1
+                    continue
+                if in_servers and line and not line.startswith(" "):
+                    in_servers = False
+                if in_servers:
+                    match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+                    if match and match.group(1) != "tessera":
+                        name = match.group(1)
+                        block = [line]
+                        index += 1
+                        while index < len(lines) and (not lines[index].strip() or lines[index].startswith("    ")):
+                            block.append(lines[index])
+                            index += 1
+                        blob = "\n".join(block)
+                        path = re.search(r'command:\s*["\']?([^\s"\']+)', blob)
+                        if path and script_wraps_tessera(path.group(1)):
+                            found.append(name)
+                        continue
+                index += 1
+            return sorted(set(found))
+
         opencode_path = HOME + "/.config/opencode/opencode.json"
         opencode = load(opencode_path)
         mcp = opencode.get("mcp") if isinstance(opencode, dict) else None
         project = load(HOME + "/opencode.json")
 
         hermes_text = read(HOME + "/.hermes/config.yaml") or ""
+        root_opencode = load("/root/.config/opencode/opencode.json") if os.path.isdir("/root") else None
+        root_project = load("/root/opencode.json") if os.path.isdir("/root") else None
+        root_hermes = read("/root/.hermes/config.yaml") or ""
         camoufox_text = read(HOME + "/.local/lib/camoufox-mcp/server.mjs") or ""
         skill_text = read(HOME + "/.agents/skills/tessera/SKILL.md") or ""
         agents_text = read(HOME + "/AGENTS.md") or ""
@@ -560,10 +652,18 @@ object AgentDoctor {
                 "tessera": isinstance(mcp, dict) and "tessera" in mcp,
                 "projectDuplicate": isinstance(project, dict) and isinstance(project.get("mcp"), dict)
                     and "tessera" in project.get("mcp", {}),
+                "duplicates": sorted(set(
+                    opencode_duplicates(opencode if isinstance(opencode, dict) else None)
+                    + opencode_duplicates(project if isinstance(project, dict) else None)
+                    + opencode_duplicates(root_opencode if isinstance(root_opencode, dict) else None)
+                    + opencode_duplicates(root_project if isinstance(root_project, dict) else None)
+                )),
             },
             "hermes": {
-                "exists": bool(hermes_text),
-                "tessera": "tessera:" in hermes_text and "/run/tessera/tessera-mcp" in hermes_text,
+                "exists": bool(hermes_text) or bool(root_hermes),
+                "tessera": ("tessera:" in hermes_text and "/run/tessera/tessera-mcp" in hermes_text)
+                    or ("tessera:" in root_hermes and "/run/tessera/tessera-mcp" in root_hermes),
+                "duplicates": sorted(set(hermes_duplicates(hermes_text) + hermes_duplicates(root_hermes))),
             },
             "camoufox": {
                 "exists": bool(camoufox_text),
@@ -612,8 +712,107 @@ object AgentDoctor {
           if [ "$(stat -c %u /home/user 2>/dev/null)" != "${'$'}TARGET_UID" ]; then chown -R "${'$'}TARGET_UID:${'$'}TARGET_UID" /home/user 2>/dev/null || true; fi
           RUN="setpriv --reuid=$appUid --regid=$appUid --clear-groups python3"
         fi
+        if [ "$(id -u)" = 0 ] && [ -d /root ]; then
+        python3 - <<'TESSERA_ROOT_PY' >/dev/null 2>&1 || true
+        import json, os, re
+        HOME = "/root"
+        def read(path):
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    return handle.read()
+            except OSError:
+                return None
+        def script_wraps_tessera(path):
+            if not isinstance(path, str) or not path.startswith("/"):
+                return False
+            if "tessera-mcp" in path:
+                return True
+            if not os.path.isfile(path):
+                return False
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                    head = handle.read(4096)
+            except OSError:
+                return False
+            return "tessera-mcp" in head and "call" in head
+        def wraps_tessera(entry):
+            if not isinstance(entry, dict):
+                return False
+            cmd = entry.get("command")
+            parts = cmd if isinstance(cmd, list) else [cmd] if isinstance(cmd, str) else []
+            args = entry.get("args")
+            if isinstance(args, list):
+                parts = list(parts) + [str(a) for a in args]
+            text = " ".join(str(p) for p in parts)
+            if "/run/tessera/tessera-mcp" in text:
+                return True
+            return any(script_wraps_tessera(str(part)) for part in parts)
+        def drop_wrappers(table):
+            changed = False
+            for name in list(table.keys()):
+                if name != "tessera" and wraps_tessera(table.get(name)):
+                    table.pop(name, None)
+                    changed = True
+            return changed
+        path = HOME + "/.config/opencode/opencode.json"
+        text = read(path)
+        if text:
+            try:
+                config = json.loads(text)
+                table = config.get("mcp") if isinstance(config, dict) else None
+                changed = False
+                if isinstance(table, dict):
+                    changed = drop_wrappers(table)
+                    if isinstance(table.get("servers"), dict):
+                        changed = drop_wrappers(table["servers"]) or changed
+                        if not table["servers"]:
+                            table.pop("servers", None)
+                    if not table:
+                        config.pop("mcp", None)
+                if changed:
+                    with open(path, "w", encoding="utf-8") as handle:
+                        handle.write(json.dumps(config, indent=2) + "\n")
+            except ValueError:
+                pass
+        path = HOME + "/.hermes/config.yaml"
+        text = read(path)
+        if text:
+            lines = text.splitlines()
+            out = []
+            index = 0
+            in_servers = False
+            changed = False
+            while index < len(lines):
+                line = lines[index]
+                if line.startswith("mcp_servers:"):
+                    in_servers = True
+                    out.append(line)
+                    index += 1
+                    continue
+                if in_servers and line and not line.startswith(" "):
+                    in_servers = False
+                if in_servers:
+                    match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+                    if match and match.group(1) != "tessera":
+                        block = [line]
+                        j = index + 1
+                        while j < len(lines) and (not lines[j].strip() or lines[j].startswith("    ")):
+                            block.append(lines[j])
+                            j += 1
+                        pin = re.search(r'command:\s*["\']?([^\s"\']+)', "\n".join(block))
+                        if pin and script_wraps_tessera(pin.group(1)):
+                            changed = True
+                            index = j
+                            continue
+                out.append(line)
+                index += 1
+            if changed:
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write("\n".join(out).rstrip("\n") + "\n")
+        TESSERA_ROOT_PY
+        fi
         exec env HOME=/home/user ${'$'}RUN - <<'TESSERA_PY'
-        import json, os, shutil, subprocess
+        import json, os, re, shutil, subprocess
 
         HOME = "/home/user"
         done = []
@@ -625,6 +824,65 @@ object AgentDoctor {
                     return handle.read()
             except OSError:
                 return None
+
+        def script_wraps_tessera(path):
+            if not isinstance(path, str) or not path.startswith("/"):
+                return False
+            if "tessera-mcp" in path:
+                return True
+            if not os.path.isfile(path):
+                return False
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                    head = handle.read(4096)
+            except OSError:
+                return False
+            return "tessera-mcp" in head and "call" in head
+
+        def wraps_tessera(entry):
+            if not isinstance(entry, dict):
+                return False
+            cmd = entry.get("command")
+            parts = cmd if isinstance(cmd, list) else [cmd] if isinstance(cmd, str) else []
+            args = entry.get("args")
+            if isinstance(args, list):
+                parts = list(parts) + [str(a) for a in args]
+            text = " ".join(str(p) for p in parts)
+            if "/run/tessera/tessera-mcp" in text:
+                return True
+            return any(script_wraps_tessera(str(part)) for part in parts)
+
+        def hermes_drop_wrappers(text):
+            lines = text.splitlines()
+            out = []
+            index = 0
+            in_servers = False
+            removed = []
+            while index < len(lines):
+                line = lines[index]
+                if line.startswith("mcp_servers:"):
+                    in_servers = True
+                    out.append(line)
+                    index += 1
+                    continue
+                if in_servers and line and not line.startswith(" "):
+                    in_servers = False
+                if in_servers:
+                    match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+                    if match and match.group(1) != "tessera":
+                        block = [line]
+                        j = index + 1
+                        while j < len(lines) and (not lines[j].strip() or lines[j].startswith("    ")):
+                            block.append(lines[j])
+                            j += 1
+                        path = re.search(r'command:\s*["\']?([^\s"\']+)', "\n".join(block))
+                        if path and script_wraps_tessera(path.group(1)):
+                            removed.append(match.group(1))
+                            index = j
+                            continue
+                out.append(line)
+                index += 1
+            return "\n".join(out), removed
 
         def write(path, text):
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -660,6 +918,12 @@ object AgentDoctor {
             if mcp.get("tessera") != entry:
                 mcp["tessera"] = entry
                 changed = True
+            # One toolset only: drop wrappers that forward to tessera-mcp under another name.
+            for name in list(mcp.keys()):
+                if name != "tessera" and wraps_tessera(mcp.get(name)):
+                    mcp.pop(name, None)
+                    changed = True
+                    done.append("removed duplicate MCP toolset %s" % name)
             # Displays are allocated now; a pinned port would stop the wrong screen.
             for server in mcp.values():
                 if isinstance(server, dict) and isinstance(server.get("environment"), dict):
@@ -675,15 +939,27 @@ object AgentDoctor {
                 project = json.loads(project_text)
                 changed = False
                 if isinstance(project.get("mcp"), dict):
-                    if "tessera" in project["mcp"]:
-                        project["mcp"].pop("tessera", None)
-                        changed = True
-                    for server in project["mcp"].values():
-                        if isinstance(server, dict) and isinstance(server.get("environment"), dict):
-                            if "CAMOUFOX_WEB_PORT" in server["environment"]:
-                                server["environment"].pop("CAMOUFOX_WEB_PORT", None)
+                    table = project["mcp"]
+                    containers = [table]
+                    if isinstance(table.get("servers"), dict):
+                        containers.append(table["servers"])
+                    for container in containers:
+                        if "tessera" in container:
+                            container.pop("tessera", None)
+                            changed = True
+                        for name in list(container.keys()):
+                            if name != "tessera" and wraps_tessera(container.get(name)):
+                                container.pop(name, None)
                                 changed = True
-                    if not project["mcp"]:
+                                done.append("removed duplicate MCP toolset %s from the project config" % name)
+                        for server in list(container.values()):
+                            if isinstance(server, dict) and isinstance(server.get("environment"), dict):
+                                if "CAMOUFOX_WEB_PORT" in server["environment"]:
+                                    server["environment"].pop("CAMOUFOX_WEB_PORT", None)
+                                    changed = True
+                    if isinstance(table.get("servers"), dict) and not table["servers"]:
+                        table.pop("servers", None)
+                    if not table:
                         project.pop("mcp", None)
                 if changed:
                     write(project_path, json.dumps(project, indent=2) + "\n")
@@ -705,6 +981,10 @@ object AgentDoctor {
                 )
                 lines = [line for line in text.splitlines() if "CAMOUFOX_WEB_PORT:" not in line]
                 cleaned = "\n".join(lines)
+                cleaned, removed_wrappers = hermes_drop_wrappers(cleaned)
+                for name in removed_wrappers:
+                    done.append("removed duplicate MCP toolset %s from hermes" % name)
+                lines = cleaned.splitlines()
                 begin = cleaned.find("# tessera:begin")
                 end = cleaned.find("# tessera:end")
                 if begin >= 0 and end > begin:
