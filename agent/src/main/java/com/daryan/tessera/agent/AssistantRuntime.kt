@@ -158,7 +158,7 @@ class AssistantRuntime internal constructor(private val bridge: AgentBridge) {
                     put("pitch", settings.pitch)
                 },
         )
-        return bridge.voice.speak(request, settings.ttsEngine)
+        return bridge.voice.speakConfigured(request, settings)
     }
 
     suspend fun listen(
@@ -177,7 +177,7 @@ class AssistantRuntime internal constructor(private val bridge: AgentBridge) {
                     if (chosen != null) put("language", chosen)
                 },
         )
-        return bridge.voice.listen(request, settings.recognitionService, onPartial, onRms)
+        return bridge.voice.listenConfigured(request, settings, onPartial, onRms)
     }
 
     suspend fun stopVoice(): JSONObject = bridge.voice.stop()
@@ -194,6 +194,10 @@ class AssistantRuntime internal constructor(private val bridge: AgentBridge) {
             .put("pitch", configured.pitch)
             .put("preferOffline", configured.preferOffline)
             .put("autoSpeak", configured.autoSpeak)
+            .put("ttsProvider", configured.ttsProvider)
+            .put("ttsVoice", configured.ttsVoice ?: JSONObject.NULL)
+            .put("sttProvider", configured.sttProvider)
+            .put("sttLanguage", configured.sttLanguage ?: JSONObject.NULL)
         return status.put("configured", voiceJson(configured)).put("effective", effective)
     }
 

@@ -17,7 +17,11 @@ private fun voicePatchSchema(): JSONObject = objectSchema(
         .put("rate", numberProperty("Speech rate, 0.5 to 2.0.", 1.0))
         .put("pitch", numberProperty("Voice pitch, 0.5 to 2.0.", 1.0))
         .put("preferOffline", booleanProperty("Prefer on-device speech recognition."))
-        .put("autoSpeak", booleanProperty("Speak assistant replies aloud automatically.")),
+        .put("autoSpeak", booleanProperty("Speak assistant replies aloud automatically."))
+        .put("ttsProvider", nullableStringProperty("Cloud TTS provider id configured with voice.providers.set, or 'system'/null for the Android TextToSpeech default."))
+        .put("ttsVoice", nullableStringProperty("Optional TTS voice name passed to the provider template as {{voice}}, or null to use the provider's language voice map or defaultVoice."))
+        .put("sttProvider", nullableStringProperty("Cloud STT provider id configured with voice.providers.set, or 'system'/null for the Android recognition service default."))
+        .put("sttLanguage", nullableStringProperty("Optional BCP-47 language hint passed to the STT template as {{language}}, or null to let the provider's defaultLanguage apply.")),
 )
 
 private fun livePatchSchema(): JSONObject = objectSchema(
@@ -143,7 +147,7 @@ internal fun registerAssistantControlTools(bridge: AgentBridge) {
         "assistant.settings.get",
         "assistant",
         "Get assistant settings",
-        "Returns the assistant's default agent, voice settings (engine, recognition service, language, rate, pitch, preferOffline, autoSpeak) and live settings (enabled, openMode, autoListen, continuous) with the shared revision.",
+        "Returns the assistant's default agent, voice settings (engine, recognition service, language, rate, pitch, preferOffline, autoSpeak, ttsProvider, ttsVoice, sttProvider, sttLanguage) and live settings (enabled, openMode, autoListen, continuous) with the shared revision.",
         objectSchema(JSONObject()),
         readOnly = true,
     ) { _, _ ->

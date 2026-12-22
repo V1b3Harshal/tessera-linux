@@ -8,6 +8,7 @@ import com.daryan.tessera.container.ContainerPaths
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -15,6 +16,48 @@ import java.util.concurrent.atomic.AtomicInteger
  * threads and token authentication; it hands each parsed request here with the session it
  * already derived from the token. Kept apart so the protocol rules can be tested without I/O.
  */
+/**
+ * Arguments shown in the approval prompt. Sensitive tools keep their shape but secret-bearing
+ * fields (API keys, passwords, tokens) are masked so credentials never appear on screen.
+ */
+internal fun approvalArguments(tool: AgentTool, arguments: JSONObject): String {
+    val display = if (tool.sensitive) redactApprovalValue(arguments) as JSONObject else arguments
+    // JSONObject escapes "/" as "\/"; a path reads better as it was written.
+    return display.toString(2).replace("\\/", "/")
+}
+
+private val APPROVAL_SECRET_KEYS = setOf(
+    "key", "apikey", "secret", "password", "passphrase", "token", "authorization", "credential", "credentials",
+)
+
+private fun isApprovalSecretField(name: String): Boolean {
+    val normalized = name.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+    if (normalized in APPROVAL_SECRET_KEYS) return true
+    return normalized.endsWith("password") || normalized.endsWith("passphrase") ||
+        normalized.endsWith("secret") || normalized.endsWith("token") || normalized.endsWith("apikey")
+}
+
+internal fun redactApprovalValue(value: Any?): Any? = when (value) {
+    is JSONObject -> {
+        val copy = JSONObject()
+        for (key in value.keys()) {
+            val item = value.opt(key)
+            copy.put(
+                key,
+                if (item != null && item != JSONObject.NULL && isApprovalSecretField(key)) "[redacted]"
+                else redactApprovalValue(item),
+            )
+        }
+        copy
+    }
+    is JSONArray -> {
+        val copy = JSONArray()
+        for (index in 0 until value.length()) copy.put(redactApprovalValue(value.opt(index)))
+        copy
+    }
+    else -> value
+}
+
 internal class AgentBroker(private val bridge: AgentBridge) {
     suspend fun dispatch(request: JSONObject, session: String?): JSONObject {
         val id = request.opt("id")
@@ -106,8 +149,7 @@ internal class AgentBroker(private val bridge: AgentBridge) {
             tool = tool.name,
             title = tool.title,
             description = tool.description,
-            // JSONObject escapes "/" as "\/"; a path reads better as it was written.
-            arguments = arguments.toString(2).replace("\\/", "/"),
+            arguments = approvalArguments(tool, arguments),
             sessionId = session,
         )
         bridge.approvals.ask(request)

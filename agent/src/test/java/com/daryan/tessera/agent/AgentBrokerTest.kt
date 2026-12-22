@@ -66,4 +66,45 @@ class AgentBrokerTest {
         assertTrue(result.getString("result").contains("device.cmd"))
         assertFalse(result.has("error"))
     }
+
+    private fun tool(sensitive: Boolean): AgentTool = AgentTool(
+        name = "test.tool",
+        group = "test",
+        title = "Test",
+        description = "Test tool",
+        input = org.json.JSONObject(),
+        sensitive = sensitive,
+    ) { _, _ -> null }
+
+    @Test fun `approval arguments redact secret fields for sensitive tools`() {
+        val args = org.json.JSONObject()
+            .put("provider", "voice-a")
+            .put(
+                "keys",
+                org.json.JSONArray().put(
+                    org.json.JSONObject()
+                        .put("provider", "voice-a")
+                        .put("key", "sk-live-secret-1234")
+                        .put("label", "Primary"),
+                ),
+            )
+            .put("apiKey", "another-secret")
+            .put("nested", org.json.JSONObject().put("token", "tok-123").put("visible", "ok"))
+        val shown = approvalArguments(tool(sensitive = true), args)
+        assertFalse(shown.contains("sk-live-secret-1234"))
+        assertFalse(shown.contains("another-secret"))
+        assertFalse(shown.contains("tok-123"))
+        assertTrue(shown.contains("voice-a"))
+        assertTrue(shown.contains("Primary"))
+        assertTrue(shown.contains("ok"))
+        assertTrue(shown.contains("[redacted]"))
+        // The original arguments must not be mutated.
+        assertEquals("sk-live-secret-1234", args.getJSONArray("keys").getJSONObject(0).getString("key"))
+    }
+
+    @Test fun `approval arguments stay literal for non-sensitive tools`() {
+        val args = org.json.JSONObject().put("token", "not-marked-sensitive")
+        val shown = approvalArguments(tool(sensitive = false), args)
+        assertTrue(shown.contains("not-marked-sensitive"))
+    }
 }

@@ -53,6 +53,10 @@ data class AssistantVoiceSettings(
     val pitch: Double = 1.0,
     val preferOffline: Boolean = false,
     val autoSpeak: Boolean = true,
+    val ttsProvider: String = "system",
+    val ttsVoice: String? = null,
+    val sttProvider: String = "system",
+    val sttLanguage: String? = null,
 )
 
 data class AssistantLiveSettings(
@@ -326,6 +330,29 @@ internal fun validateVoiceSettingsPatch(current: AssistantVoiceSettings, patch: 
         if (value !is Boolean) throw IllegalArgumentException("voice.autoSpeak must be true or false")
         next = next.copy(autoSpeak = value)
     }
+    for (key in listOf("ttsProvider", "sttProvider")) {
+        if (!patch.has(key)) continue
+        val provider = validateVoiceProviderSetting(patch.opt(key), "voice.$key")
+        next = if (key == "ttsProvider") next.copy(ttsProvider = provider) else next.copy(sttProvider = provider)
+    }
+    if (patch.has("ttsVoice")) {
+        val value = patch.opt("ttsVoice")
+        val clean = when {
+            value == null || value == JSONObject.NULL -> null
+            value is String -> optionalText(value, "voice.ttsVoice", 128).ifEmpty { null }
+            else -> throw IllegalArgumentException("voice.ttsVoice must be a voice name or null")
+        }
+        next = next.copy(ttsVoice = clean)
+    }
+    if (patch.has("sttLanguage")) {
+        val value = patch.opt("sttLanguage")
+        val clean = when {
+            value == null || value == JSONObject.NULL -> null
+            value is String -> value.trim().ifEmpty { null }?.let(::parseVoiceLanguage)
+            else -> throw IllegalArgumentException("voice.sttLanguage must be a BCP-47 tag or null")
+        }
+        next = next.copy(sttLanguage = clean)
+    }
     return next
 }
 
@@ -436,6 +463,10 @@ internal fun voiceJson(voice: AssistantVoiceSettings): JSONObject = JSONObject()
     .put("pitch", voice.pitch)
     .put("preferOffline", voice.preferOffline)
     .put("autoSpeak", voice.autoSpeak)
+    .put("ttsProvider", voice.ttsProvider)
+    .put("ttsVoice", voice.ttsVoice ?: JSONObject.NULL)
+    .put("sttProvider", voice.sttProvider)
+    .put("sttLanguage", voice.sttLanguage ?: JSONObject.NULL)
 
 private fun liveJson(live: AssistantLiveSettings): JSONObject = JSONObject()
     .put("enabled", live.enabled)

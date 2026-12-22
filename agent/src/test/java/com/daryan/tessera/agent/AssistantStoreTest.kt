@@ -184,6 +184,44 @@ class AssistantStoreTest {
         assertNull(cleared.voice.language)
     }
 
+    @Test fun `voice provider settings accept generic slugs and persist`() {
+        val f = file()
+        val store = AssistantStore(f)
+        val updated = store.updateSettings(
+            JSONObject().put(
+                "voice",
+                JSONObject()
+                    .put("ttsProvider", "Custom-Voice_1")
+                    .put("ttsVoice", "meera")
+                    .put("sttProvider", "asia-stt.main")
+                    .put("sttLanguage", "hi-in"),
+            ),
+            "harness:s",
+        )
+        assertEquals("custom-voice_1", updated.voice.ttsProvider)
+        assertEquals("meera", updated.voice.ttsVoice)
+        assertEquals("asia-stt.main", updated.voice.sttProvider)
+        assertEquals("hi-IN", updated.voice.sttLanguage)
+        val reloaded = AssistantStore(f).snapshot().settings.voice
+        assertEquals("custom-voice_1", reloaded.ttsProvider)
+        assertEquals("meera", reloaded.ttsVoice)
+        assertEquals("asia-stt.main", reloaded.sttProvider)
+        assertEquals("hi-IN", reloaded.sttLanguage)
+        assertThrows(IllegalArgumentException::class.java) {
+            store.updateSettings(JSONObject().put("voice", JSONObject().put("ttsProvider", "bad provider!")), "ui")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            store.updateSettings(JSONObject().put("voice", JSONObject().put("sttProvider", 12)), "ui")
+        }
+        val system = store.updateSettings(
+            JSONObject().put("voice", JSONObject().put("ttsProvider", JSONObject.NULL).put("ttsVoice", JSONObject.NULL)),
+            "ui",
+        )
+        assertEquals("system", system.voice.ttsProvider)
+        assertNull(system.voice.ttsVoice)
+        assertEquals("asia-stt.main", system.voice.sttProvider)
+    }
+
     @Test fun `triggers accept only valid strategies and fixed agents`() {
         val store = AssistantStore(file())
         store.saveAgent(agent(), "ui")
