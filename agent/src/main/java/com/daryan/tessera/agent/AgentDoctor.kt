@@ -544,10 +544,11 @@ object AgentDoctor {
                 return False
             try:
                 with open(path, "r", encoding="utf-8", errors="ignore") as handle:
-                    head = handle.read(4096)
+                    head = handle.read(65536)
             except OSError:
                 return False
-            return "tessera-mcp" in head and "call" in head
+            return ("tessera-mcp" in head and "call" in head
+                and ('add("vdisplay_' in head))
 
         def wraps_tessera(entry):
             if not isinstance(entry, dict):
@@ -731,10 +732,11 @@ object AgentDoctor {
                 return False
             try:
                 with open(path, "r", encoding="utf-8", errors="ignore") as handle:
-                    head = handle.read(4096)
+                    head = handle.read(65536)
             except OSError:
                 return False
-            return "tessera-mcp" in head and "call" in head
+            return ("tessera-mcp" in head and "call" in head
+                and ('add("vdisplay_' in head))
         def wraps_tessera(entry):
             if not isinstance(entry, dict):
                 return False
@@ -834,10 +836,11 @@ object AgentDoctor {
                 return False
             try:
                 with open(path, "r", encoding="utf-8", errors="ignore") as handle:
-                    head = handle.read(4096)
+                    head = handle.read(65536)
             except OSError:
                 return False
-            return "tessera-mcp" in head and "call" in head
+            return ("tessera-mcp" in head and "call" in head
+                and ('add("vdisplay_' in head))
 
         def wraps_tessera(entry):
             if not isinstance(entry, dict):
