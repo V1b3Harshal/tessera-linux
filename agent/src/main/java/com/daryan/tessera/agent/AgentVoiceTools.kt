@@ -334,7 +334,12 @@ internal class AgentVoice(private val context: Context) {
         return ComponentName(resolved.packageName, resolved.name)
     }
 
-    suspend fun listen(request: VoiceListenRequest, recognitionService: String? = null): JSONObject = listenLock.withLock {
+    suspend fun listen(
+        request: VoiceListenRequest,
+        recognitionService: String? = null,
+        onPartial: ((String) -> Unit)? = null,
+        onRms: ((Float) -> Unit)? = null,
+    ): JSONObject = listenLock.withLock {
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException(
                 "Microphone permission is not granted; enable Microphone for Tessera in Setup > Permissions",
@@ -359,7 +364,9 @@ internal class AgentVoice(private val context: Context) {
                 rec.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) = Unit
                     override fun onBeginningOfSpeech() = Unit
-                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onRmsChanged(rmsdB: Float) {
+                        onRms?.invoke(rmsdB)
+                    }
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
                     override fun onEndOfSpeech() = Unit
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -379,7 +386,10 @@ internal class AgentVoice(private val context: Context) {
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()
                             ?.takeIf { it.isNotBlank() }
-                            ?.let { partials.add(it) }
+                            ?.let {
+                                partials.add(it)
+                                onPartial?.invoke(it)
+                            }
                     }
                 })
             }

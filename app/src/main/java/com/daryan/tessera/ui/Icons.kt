@@ -454,6 +454,18 @@ object LauncherIcons {
         moveTo(3f, 20f); lineTo(21f, 12f); lineTo(3f, 4f)
         lineTo(3f, 10f); lineTo(15f, 12f); lineTo(3f, 14f); close()
     }
+    /** A rounded square: stop generating, listening or speaking. */
+    val Stop = outline("Stop") {
+        roundRect(6.5f, 6.5f, 17.5f, 17.5f, 2.5f)
+    }
+    /** Even vertical bars: live voice mode and audio activity. */
+    val Waveform = outline("Waveform") {
+        moveTo(4f, 10f); lineTo(4f, 14f)
+        moveTo(8f, 7f); lineTo(8f, 17f)
+        moveTo(12f, 4f); lineTo(12f, 20f)
+        moveTo(16f, 7f); lineTo(16f, 17f)
+        moveTo(20f, 10f); lineTo(20f, 14f)
+    }
     val Speaker = outline("Speaker") {
         moveTo(4f, 9f); lineTo(8f, 9f); lineTo(13f, 5f)
         lineTo(13f, 19f); lineTo(8f, 15f); lineTo(4f, 15f); close()

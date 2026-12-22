@@ -398,7 +398,7 @@ fun AssistantSettingsScreen(runtime: AssistantRuntime, onClose: () -> Unit) {
                 val live = settings.live
                 SwitchRow(
                     "Voice live mode",
-                    "Off: keyboard and manual microphone only; auto listen and continuous voice stay off",
+                    "Full-screen live voice sessions with continuous listening; manual mic works either way",
                     live.enabled,
                     onChecked = { checked ->
                         apply { runtime.setLive(JSONObject().put("enabled", checked)) }
@@ -423,9 +423,9 @@ fun AssistantSettingsScreen(runtime: AssistantRuntime, onClose: () -> Unit) {
                 }
                 Text(
                     when (live.openMode) {
-                        "voice" -> "Opens listening; speech goes to the agent and the reply is spoken back."
-                        "text" -> "Opens on the keyboard, replies stay on screen."
-                        else -> "Opens on the keyboard, and listens when Auto listen is on."
+                        "voice" -> "Opens straight into live voice: listens, speaks replies and listens again."
+                        "text" -> "Opens on the keyboard; replies stay on screen."
+                        else -> "Opens on the keyboard; listens on open when Auto listen is on."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -433,7 +433,7 @@ fun AssistantSettingsScreen(runtime: AssistantRuntime, onClose: () -> Unit) {
                 )
                 SwitchRow(
                     "Auto listen",
-                    "Start listening as soon as the assistant opens",
+                    "Start listening when the assistant opens in chat",
                     live.autoListen,
                     onChecked = { checked ->
                         apply { runtime.setLive(JSONObject().put("autoListen", checked)) }
@@ -441,7 +441,7 @@ fun AssistantSettingsScreen(runtime: AssistantRuntime, onClose: () -> Unit) {
                 )
                 SwitchRow(
                     "Continuous voice",
-                    "After speaking a voice reply, listen again for the next prompt",
+                    "In chat, listen again after speaking a voice reply",
                     live.continuous,
                     onChecked = { checked ->
                         apply { runtime.setLive(JSONObject().put("continuous", checked)) }

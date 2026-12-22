@@ -161,7 +161,12 @@ class AssistantRuntime internal constructor(private val bridge: AgentBridge) {
         return bridge.voice.speak(request, settings.ttsEngine)
     }
 
-    suspend fun listen(timeoutSec: Int = 15, language: String? = null): JSONObject {
+    suspend fun listen(
+        timeoutSec: Int = 15,
+        language: String? = null,
+        onPartial: ((String) -> Unit)? = null,
+        onRms: ((Float) -> Unit)? = null,
+    ): JSONObject {
         val settings = snapshot().settings.voice
         val request = parseVoiceListen(
             JSONObject()
@@ -172,7 +177,7 @@ class AssistantRuntime internal constructor(private val bridge: AgentBridge) {
                     if (chosen != null) put("language", chosen)
                 },
         )
-        return bridge.voice.listen(request, settings.recognitionService)
+        return bridge.voice.listen(request, settings.recognitionService, onPartial, onRms)
     }
 
     suspend fun stopVoice(): JSONObject = bridge.voice.stop()
